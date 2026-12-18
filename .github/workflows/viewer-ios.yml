@@ -1,0 +1,33 @@
+name: iOS Viewer simulator
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate native Xcode project
+        run: |
+          brew install xcodegen
+          bash scripts/generate-project.sh
+      - name: Build and test on simulator
+        run: |
+          SIM=$(xcrun simctl list devices booted -j | python3 -c 'import json,sys; print(next((d["udid"] for ds in json.load(sys.stdin)["devices"].values() for d in ds if d.get("isAvailable") and "iPhone" in d["name"]), ""))')
+          if [[ -z "$SIM" ]]; then
+            SIM=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for ds in reversed(list(json.load(sys.stdin)["devices"].values())) for d in ds if d.get("isAvailable") and "iPhone" in d["name"]))')
+          fi
+          xcodebuild -project OAFLIX.xcodeproj -scheme OAFLIXViewer -configuration Debug -destination "platform=iOS Simulator,id=$SIM" -derivedDataPath build CODE_SIGNING_ALLOWED=NO test
+      - name: Package simulator app
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent build/Build/Products/Debug-iphonesimulator/OAFLIX.app OAFLIX-Viewer-Simulator.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OAFLIX-Viewer-Simulator
+          path: OAFLIX-Viewer-Simulator.zip
+          if-no-files-found: error
