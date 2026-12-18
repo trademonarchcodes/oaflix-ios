@@ -1,0 +1,80 @@
+name: Upload OAFLIX Viewer to Appetize
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Successful Viewer simulator workflow run ID
+        required: true
+        default: "50397600100"
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: oaflix-viewer-appetize
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check Appetize configuration
+        env:
+          APPETIZE_API_TOKEN: ${{ secrets.APPETIZE_API_TOKEN }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+        run: |
+          if [ -z "$APPETIZE_API_TOKEN" ]; then
+            echo "::error::Add APPETIZE_API_TOKEN as a GitHub Actions repository secret first."
+            exit 1
+          fi
+          if [[ ! "$BUILD_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid build run ID."
+            exit 1
+          fi
+      - name: Download existing Viewer simulator artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: OAFLIX-Viewer-Simulator
+          path: simulator-build
+          run-id: ${{ inputs.build_run_id }}
+          github-token: ${{ github.token }}
+      - name: Verify simulator package
+        run: |
+          test -f simulator-build/OAFLIX-Viewer-Simulator.zip
+          python - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("simulator-build/OAFLIX-Viewer-Simulator.zip") as z:
+              if "OAFLIXViewer.app/Info.plist" not in z.namelist():
+                  raise SystemExit("Missing OAFLIXViewer.app/Info.plist in simulator package.")
+              if z.testzip() is not None:
+                  raise SystemExit("Invalid simulator ZIP.")
+          PY
+      - name: Upload simulator to Appetize
+        env:
+          APPETIZE_API_TOKEN: ${{ secrets.APPETIZE_API_TOKEN }}
+        run: |
+          # Do not print the response: it can contain shareable build links.
+          umask 077
+          RESPONSE="$RUNNER_TEMP/appetize-response.json"
+          trap 'rm -f "$RESPONSE"' EXIT
+          curl --silent --show-error --fail --max-time 300 \
+            --request POST \
+            --header "X-API-KEY: $APPETIZE_API_TOKEN" \
+            --form "file=@simulator-build/OAFLIX-Viewer-Simulator.zip;type=application/zip" \
+            --form "platform=ios" \
+            --form "fileType=zip" \
+            --form "note=OAFLIX Viewer iOS simulator development preview" \
+            --output "$RESPONSE" \
+            "https://api.appetize.io/v1/apps/"
+          python - "$RESPONSE" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as f:
+              payload = json.load(f)
+          if not isinstance(payload, dict) or not (payload.get("publicKey") or payload.get("buildId")):
+              raise SystemExit("Appetize did not confirm a build identifier; check dashboard.")
+          PY
+          echo "Appetize accepted the upload. Open your signed-in Appetize Apps dashboard to run OAFLIX Viewer." >> "$GITHUB_STEP_SUMMARY"
