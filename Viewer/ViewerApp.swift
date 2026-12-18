@@ -79,6 +79,7 @@ struct SignInView: View {
 }
 struct MainTabs: View {
     @ObservedObject var store: ViewerStore
+    @AppStorage("oaflix.autonext") private var autoNext = true
     @State private var selected = "Home"
     @State private var query = ""
     var body: some View {
@@ -96,6 +97,7 @@ struct MainTabs: View {
             NavigationStack {
                 List {
                     Section("Account") { Text(store.account?.email ?? "OAFLIX account"); Button("Sign out", role: .destructive) { Task { await store.signOut() } } }
+                    Section("Playback") { Toggle("Auto Next Episode", isOn: $autoNext) }
                     Section("App") { Text("OAFLIX Viewer • iOS development preview"); Link("OAFLIX website", destination: URL(string: "https://oaflix.pages.dev")!) }
                 }.navigationTitle("Profile")
             }.tabItem { Label("Profile", systemImage: "person.crop.circle") }.tag("Profile")

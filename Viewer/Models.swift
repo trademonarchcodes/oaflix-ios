@@ -76,6 +76,13 @@ struct Catalog {
             ($0.season_number ?? 0, $0.episode_number ?? 0) < ($1.season_number ?? 0, $1.episode_number ?? 0)
         }
     }
+    func nextEpisode(after title: Title) -> Title? {
+        guard title.kind == "episode", let parentID = title.parent_content_id,
+              let parent = titles.first(where: { $0.id == parentID && $0.kind == "series" }) else { return nil }
+        let episodes = children(parent)
+        guard let index = episodes.firstIndex(where: { $0.id == title.id }), index + 1 < episodes.count else { return nil }
+        return episodes[index + 1]
+    }
     func image(_ title: Title, wide: Bool = false) -> URL? {
         let path = wide ? title.backdrop_path : title.poster_path
         let raw = wide ? title.backdrop_url : title.poster_url
@@ -93,6 +100,13 @@ struct Cursor: Codable, Equatable {
     let seconds: Double
 }
 enum PlaybackTimeline {
+    static let nextCountdownSeconds = 5
+    static func nextHint(kind: Segment.Kind, duration: Double, position: Double) -> Int? {
+        guard kind == .feature, duration.isFinite, duration > 0, position.isFinite, position >= 0 else { return nil }
+        let remaining = duration - position
+        guard remaining > 0, remaining <= Double(nextCountdownSeconds) else { return nil }
+        return Int(ceil(remaining))
+    }
     static func total(_ segments: [Segment]) -> Double? {
         guard !segments.isEmpty, segments.allSatisfy({ $0.duration.isFinite && $0.duration > 0 }) else { return nil }
         return segments.reduce(0) { $0 + $1.duration }

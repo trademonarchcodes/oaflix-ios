@@ -12,6 +12,10 @@ import UIKit
     @Published var ended = false
     @Published var captured = false
     @Published var subtitle = ""
+    @Published var nextHint: Int?
+    @Published var selectedSubtitle: SubtitleTrack?
+    @Published var subtitleError: String?
+    private var subtitleRequest = 0
     private var entries: [(Segment, AVURLAsset)] = []
     private var index = 0
     private var observer: Any?
@@ -33,6 +37,7 @@ import UIKit
     init(api: Backend, title: Title, catalog: Catalog, accountID: String) {
         self.api = api; self.title = title; self.catalog = catalog; self.accountID = accountID
         self.bookmarkKey = "oaflix.resume.\(accountID).\(title.id)"
+        self.selectedSubtitle = title.subtitle_tracks?.first
         player.actionAtItemEnd = .pause
         player.automaticallyWaitsToMinimizeStalling = true
     }
@@ -53,12 +58,6 @@ import UIKit
                 guard duration.isFinite, duration > 0 else { throw BackendError.media }
                 assets.append((Segment(kind: kind, duration: duration), asset))
             }
-            if let track = title.subtitle_tracks?.first {
-                if let url = try? await api.media(track.path),
-                   let (data, response) = try? await URLSession.shared.data(from: url),
-                   (response as? HTTPURLResponse)?.statusCode == 200,
-                   let text = String(data: data, encoding: .utf8) { cues = Cue.parse(text) }
-            }
             guard active, token == generation else { return }
             entries = assets
             length = PlaybackTimeline.total(assets.map { $0.0 }) ?? 0
@@ -70,9 +69,28 @@ import UIKit
             installObservers()
             preparing = false
             load(index: startIndex, time: cursor.kind == entries[startIndex].0.kind ? cursor.seconds : 0, autoplay: true)
+            await selectSubtitle(selectedSubtitle)
         } catch {
             guard active, generation == token else { return }
             preparing = false; failure = error.localizedDescription
+        }
+    }
+    func selectSubtitle(_ track: SubtitleTrack?) async {
+        subtitleRequest += 1
+        let request = subtitleRequest
+        selectedSubtitle = track; cues = []; subtitle = ""; subtitleError = nil
+        guard let track else { return }
+        do {
+            let url = try await api.media(track.path)
+            let (data, response) = try await URLSession.shared.data(from: url)
+            guard (response as? HTTPURLResponse)?.statusCode == 200, let captionText = String(data: data, encoding: .utf8) else { throw BackendError.media }
+            guard active, request == subtitleRequest else { return }
+            cues = Cue.parse(captionText)
+            if cues.isEmpty { subtitleError = "No readable subtitle cues in this track." }
+            tick()
+        } catch {
+            guard active, request == subtitleRequest else { return }
+            subtitleError = "Subtitles unavailable. Choose another track or retry."
         }
     }
     private func installObservers() {
@@ -97,14 +115,14 @@ import UIKit
         if let endToken { NotificationCenter.default.removeObserver(endToken) }
         if let failToken { NotificationCenter.default.removeObserver(failToken) }
         status?.invalidate(); player.pause(); self.index = index
-        seeking = true; subtitle = ""; ended = false
+        seeking = true; subtitle = ""; nextHint = nil; ended = false
         let item = AVPlayerItem(asset: entries[index].1)
         player.replaceCurrentItem(with: item)
         endToken = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self, weak item] _ in
             Task { @MainActor in
                 guard let self, let item, self.active, self.player.currentItem === item else { return }
                 if self.index + 1 < self.entries.count { self.load(index: self.index + 1, time: 0, autoplay: true) }
-                else { self.ended = true; self.playing = false; self.position = self.length; self.subtitle = ""; UserDefaults.standard.removeObject(forKey: self.bookmarkKey); self.queueSave(position: 0, duration: self.entries[self.index].0.duration, completed: true) }
+                else { self.ended = true; self.playing = false; self.position = self.length; self.subtitle = ""; self.nextHint = nil; UserDefaults.standard.removeObject(forKey: self.bookmarkKey); self.queueSave(position: 0, duration: self.entries[self.index].0.duration, completed: true) }
             }
         }
         failToken = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self, weak item] _ in
@@ -130,7 +148,7 @@ import UIKit
         if playing { pause() }
         else if !captured { player.play(); playing = true }
     }
-    func pause() { player.pause(); playing = false; checkpoint(force: true) }
+    func pause() { player.pause(); playing = false; nextHint = nil; checkpoint(force: true) }
     func seek(_ global: Double) {
         guard let cursor = PlaybackTimeline.target(entries.map { $0.0 }, global), let target = entries.firstIndex(where: { $0.0.kind == cursor.kind }) else { return }
         load(index: target, time: cursor.seconds, autoplay: playing || ended)
@@ -141,6 +159,7 @@ import UIKit
         guard local.isFinite, local >= 0 else { return }
         let segment = entries[index].0
         position = PlaybackTimeline.position(entries.map { $0.0 }, Cursor(kind: segment.kind, seconds: local)) ?? position
+        nextHint = playing && failure == nil && !captured ? PlaybackTimeline.nextHint(kind: segment.kind, duration: segment.duration, position: local) : nil
         subtitle = segment.kind == .feature ? cues.filter { $0.start <= local && local < $0.end }.map(\.text).joined(separator: "\n") : ""
         checkpoint(force: false)
     }
@@ -163,7 +182,7 @@ import UIKit
         }
     }
     func stop() {
-        checkpoint(force: true); player.pause(); playing = false; active = false; generation += 1
+        checkpoint(force: true); player.pause(); playing = false; active = false; generation += 1; subtitleRequest += 1; nextHint = nil
         if let observer { player.removeTimeObserver(observer); self.observer = nil }
         if let endToken { NotificationCenter.default.removeObserver(endToken); self.endToken = nil }
         if let failToken { NotificationCenter.default.removeObserver(failToken); self.failToken = nil }
@@ -203,15 +222,25 @@ struct VideoSurface: UIViewRepresentable {
     func updateUIView(_ view: VideoLayerView, context: Context) { view.videoLayer.player = player }
 }
 @MainActor struct PlayerScreen: View {
+    @ObservedObject var store: ViewerStore
+    @State private var activeTitle: Title
+    init(store: ViewerStore, title: Title) { self.store = store; _activeTitle = State(initialValue: title) }
+    var body: some View {
+        EpisodePlayerScreen(store: store, title: activeTitle, onNext: { activeTitle = $0 }).id(activeTitle.id)
+    }
+}
+@MainActor struct EpisodePlayerScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @ObservedObject var store: ViewerStore
     let title: Title
     @StateObject private var playback: Playback
     @State private var scrub: Double?
-    @State private var captions = true
-    init(store: ViewerStore, title: Title) {
-        self.store = store; self.title = title
+    @AppStorage("oaflix.autonext") private var autoNext = true
+    let onNext: (Title) -> Void
+    var nextEpisode: Title? { store.catalog.nextEpisode(after: title) }
+    init(store: ViewerStore, title: Title, onNext: @escaping (Title) -> Void) {
+        self.store = store; self.title = title; self.onNext = onNext
         _playback = StateObject(wrappedValue: Playback(api: store.api, title: title, catalog: store.catalog, accountID: store.account?.id ?? "guest"))
     }
     var body: some View {
@@ -224,13 +253,27 @@ struct VideoSurface: UIViewRepresentable {
                 VStack(spacing: 12) { Text(failure); Button("Retry") { Task { playback.stop(); await playback.prepare() } }.buttonStyle(.borderedProminent) }.padding().background(panel, in: RoundedRectangle(cornerRadius: 12))
             }
             VStack {
-                HStack { Button { playback.stop(); dismiss() } label: { Image(systemName: "chevron.down").padding(12) }.accessibilityLabel("Close player"); Spacer(); Text(title.displayName).font(.headline); Spacer(); Button { captions.toggle() } label: { Image(systemName: captions ? "captions.bubble.fill" : "captions.bubble").padding(12) }.accessibilityLabel("Toggle subtitles") }
+                HStack { Button { playback.stop(); dismiss() } label: { Image(systemName: "chevron.down").padding(12) }.accessibilityLabel("Close player"); Spacer(); Text(title.displayName).font(.headline); Spacer(); Menu {
+                    Button("Off") { Task { await playback.selectSubtitle(nil) } }
+                    ForEach(title.subtitle_tracks ?? [], id: \.path) { track in
+                        Button { Task { await playback.selectSubtitle(track) } } label: {
+                            if track == playback.selectedSubtitle { Label(track.label ?? track.language ?? "Subtitles", systemImage: "checkmark") }
+                            else { Text(track.label ?? track.language ?? "Subtitles") }
+                        }
+                    }
+                } label: { Image(systemName: playback.selectedSubtitle == nil ? "captions.bubble" : "captions.bubble.fill").padding(12) }.accessibilityLabel("Choose subtitles") }
                 Spacer()
                 if !playback.captured && !playback.preparing && playback.failure == nil {
                     Button { playback.toggle() } label: { Image(systemName: playback.ended ? "arrow.counterclockwise.circle.fill" : (playback.playing ? "pause.circle.fill" : "play.circle.fill")).font(.system(size: 52)).shadow(radius: 8) }.accessibilityLabel(playback.playing ? "Pause" : "Play")
                 }
                 Spacer()
-                if captions && !playback.subtitle.isEmpty && !playback.captured {
+                if let error = playback.subtitleError { Text(error).font(.caption).foregroundStyle(.secondary).padding(6) }
+                if autoNext, let next = nextEpisode, let seconds = playback.nextHint, !playback.captured, scrub == nil {
+                    Button { playback.stop(); onNext(next) } label: { Label("Next episode in \(seconds)", systemImage: "forward.end.fill").font(.subheadline.weight(.semibold)).padding(10).background(panel, in: Capsule()) }
+                } else if playback.ended, let next = nextEpisode, !playback.captured {
+                    Button { playback.stop(); onNext(next) } label: { Label("Next episode", systemImage: "forward.end.fill").padding(10).background(panel, in: Capsule()) }
+                }
+                if !playback.subtitle.isEmpty && !playback.captured {
                     Text(playback.subtitle).font(.system(size: 20, weight: .medium)).multilineTextAlignment(.center).foregroundStyle(.white).shadow(color: .black, radius: 3, x: 1, y: 2).padding(.horizontal, 20)
                 }
                 if playback.length > 0 {
@@ -242,6 +285,10 @@ struct VideoSurface: UIViewRepresentable {
             }.padding(18).foregroundStyle(.white)
         }.task { await playback.prepare() }.onDisappear { playback.stop() }
             .onChange(of: phase) { newPhase in if newPhase != .active { playback.pause() } }
+            .onChange(of: playback.ended) { ended in
+                guard ended, autoNext, phase == .active, !playback.captured, playback.failure == nil, let next = nextEpisode else { return }
+                playback.stop(); onNext(next)
+            }
     }
     func clock(_ seconds: Double) -> String {
         let n = Int(max(seconds, 0)); return String(format: "%d:%02d", n/60, n%60)

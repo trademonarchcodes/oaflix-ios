@@ -8,7 +8,8 @@ Native iPhone and iPad development repository for Devlyon's OAFLIX platform, usi
 - Approved catalog, featured cards, genre navigation, searchable Discover, Shorts, Courses, animation, sermons and My List.
 - Signed media and artwork URLs; parent-series and release checks.
 - Native AVPlayer, branded and creator opening clips, combined seek timeline, user-scoped local cursor, and feature-relative server history compatible with Android.
-- Centered white caption overlay for the first sidecar SRT/WebVTT track.
+- Centered white caption overlay with selectable sidecar SRT/WebVTT tracks and off option.
+- Five-second feature-only next episode hint, end-notification-driven auto-next and stored preference.
 - Pause and obscure video on detected recording or mirroring. **iOS cannot guarantee blocking every screenshot.** No DRM is included at this milestone.
 
 ## Build and simulator
@@ -17,6 +18,6 @@ Requires a Mac with Xcode 16+ and XcodeGen. Run `brew install xcodegen` and `bas
 
 ## Parity work remaining
 
-This initial development build is not a production release. Still required: production accessibility and UI review against the Android reference, full subtitle selection and external audio, video retries, episode auto-next and countdown, offline downloads, notification service, watch-history reconciliation across devices including intro transitions, trailers, registration/password recovery inside the native app, creator application, app-store release workflows, Studio and Analyst native ports and device verification. The platform's APK updater will not be copied to iOS: Apple distribution uses App Store or TestFlight. No backend schema or data is changed.
+This initial development build is not a production release. Still required: production accessibility and UI review against the Android reference, external audio, automatic video retries, offline downloads, notification service, watch-history reconciliation across devices including intro transitions, trailers, registration/password recovery inside the native app, creator application, app-store release workflows, Studio and Analyst native ports and device verification. The platform's APK updater will not be copied to iOS: Apple distribution uses App Store or TestFlight. No backend schema or data is changed.
 
 Branding: original Viewer/Studio-matching launcher asset copied from the Android repository, converted to the iOS icon size during project generation without redesign.
