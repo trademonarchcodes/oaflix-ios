@@ -16,7 +16,6 @@ targets:
     sources: [Viewer]
     settings:
       base:
-        PRODUCT_NAME: OAFLIX
         PRODUCT_MODULE_NAME: OAFLIX
         PRODUCT_BUNDLE_IDENTIFIER: com.devlyon.oaflix.ios
         GENERATE_INFOPLIST_FILE: YES
