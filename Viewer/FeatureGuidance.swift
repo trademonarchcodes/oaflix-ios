@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// An optional, local hint. No global onboarding state or navigation lock.
+/// Optional practice on a real feature, with a dimmed spotlight and confirmed completion.
 struct GuidedFeature<Content: View>: View {
     let id: String
     let title: String
@@ -36,17 +36,15 @@ struct GuidedFeature<Content: View>: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(detail).font(.caption).foregroundStyle(.secondary)
                     if practising { Text(instruction).font(.caption.weight(.semibold)).foregroundStyle(accent) }
-                    if done { Text("Action completed. Continue at your own pace.").font(.caption).foregroundStyle(accent) }
+                    if done { Text("Action completed.").font(.caption).foregroundStyle(accent) }
                     Button(practising ? "Stop practice" : "Try it") {
                         if practising { practising = false }
                         else { baseline = token; done = false; practising = true }
                     }.buttonStyle(.borderless).font(.caption.weight(.semibold))
                 }.padding(10).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10))
             }
-            control.overlay {
-                if practising {
-                    RoundedRectangle(cornerRadius: 10).stroke(accent, lineWidth: 2).allowsHitTesting(false)
-                }
+            control.background {
+                SpotlightAnchor(active: practising, completed: done, title: title, instruction: instruction) { practising = false }
             }
         }.onAppear {
             let key = "oaflix.feature.hint.v1." + id
@@ -55,7 +53,7 @@ struct GuidedFeature<Content: View>: View {
                 UserDefaults.standard.set(true, forKey: key)
             }
         }.onChange(of: token) { value in
-            if practising, let value, value != baseline { practising = false; done = true }
+            if practising, let value, value != baseline { done = true }
         }
     }
 }
