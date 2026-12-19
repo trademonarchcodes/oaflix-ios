@@ -53,8 +53,8 @@ jobs:
           python - <<'PY'
           import zipfile
           with zipfile.ZipFile("simulator-build/OAFLIX-Viewer-Simulator.zip") as z:
-              if "OAFLIXViewer.app/Info.plist" not in z.namelist():
-                  raise SystemExit("Missing OAFLIXViewer.app/Info.plist in simulator package.")
+              if "OAFLIX.app/Info.plist" not in z.namelist():
+                  raise SystemExit("Missing OAFLIX.app/Info.plist in simulator package.")
               if z.testzip() is not None:
                   raise SystemExit("Invalid simulator ZIP.")
           PY
@@ -72,7 +72,7 @@ jobs:
             --form "file=@simulator-build/OAFLIX-Viewer-Simulator.zip;type=application/zip" \
             --form "platform=ios" \
             --form "fileType=zip" \
-            --form "note=OAFLIX Viewer iOS simulator development preview" \
+            --form "note=OAFLIX iOS simulator development preview" \
             --output "$RESPONSE" \
             "https://api.appetize.io/v1/apps/"
           python - "$RESPONSE" <<'PY'

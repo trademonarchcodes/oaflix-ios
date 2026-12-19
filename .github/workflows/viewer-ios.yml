@@ -25,7 +25,7 @@ jobs:
           xcodebuild -project OAFLIX.xcodeproj -scheme OAFLIXViewer -configuration Debug -destination "platform=iOS Simulator,id=$SIM" -derivedDataPath build CODE_SIGNING_ALLOWED=NO test
       - name: Package simulator app
         run: |
-          ditto -c -k --sequesterRsrc --keepParent build/Build/Products/Debug-iphonesimulator/OAFLIXViewer.app OAFLIX-Viewer-Simulator.zip
+          ditto -c -k --sequesterRsrc --keepParent build/Build/Products/Debug-iphonesimulator/OAFLIX.app OAFLIX-Viewer-Simulator.zip
       - uses: actions/upload-artifact@v4
         with:
           name: OAFLIX-Viewer-Simulator
