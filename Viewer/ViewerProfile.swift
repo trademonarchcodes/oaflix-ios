@@ -222,7 +222,9 @@ private struct ViewerSettingsView: View {
                 Picker("Video quality", selection: $quality) {
                     ForEach(PlayerQuality.allCases) { value in Text(value.rawValue).tag(value.rawValue) }
                 }
-                Toggle("Auto next episode", isOn: $autoNext)
+                GuidedFeature(id: "auto-next", title: "Episode playback", detail: "Auto next continues to the next available episode. Turn it off to choose episodes yourself.", instruction: "Change the highlighted switch if you want a different playback preference.", token: String(autoNext)) {
+                    Toggle("Auto next episode", isOn: $autoNext)
+                }
             }
             Section("Device") {
                 Link(destination: URL(string: UIApplication.openSettingsURLString)!) {
@@ -402,7 +404,19 @@ private struct ViewerHelpView: View {
                 Link(destination: URL(string: "https://x.com/watchOAFLIX")!) { Label("Follow @watchOAFLIX", systemImage: "at") }
                 Link(destination: viewerWebsite) { Label("OAFLIX website", systemImage: "globe") }
             }
-            Section("App guide") {
+            Section("Help Centre") {
+                NavigationLink {
+                    FeatureHelpCentre(topics: [
+                        ("Discover", "Use Discover to search titles or genres. Tap a poster to see details."),
+                        ("My List", "Open a title and use My List. On the title page, Help can highlight the actual button until your saved status changes."),
+                        ("Playback", "Tap Play or Resume; use the player controls for position, captions and orientation."),
+                        ("Downloads", "Use Download on eligible titles, and manage saved copies from Profile."),
+                        ("Release reminders", "On upcoming titles, tap Remind me. Manage notification preferences in Profile."),
+                        ("Playback preferences", "Open Profile → App Settings. The Auto next help explains and highlights the switch.")
+                    ])
+                } label: { Label("Browse feature guides", systemImage: "questionmark.circle") }
+            }
+            Section("Quick answers") {
                 Text("Signing in: Use your existing OAFLIX email and password. Verify your email if requested.")
                 Text("Playback: Tap to show controls; double-tap left or right to skip five seconds.")
                 Text("Rotation: Use the rotate control in the player to switch between supported orientations.")

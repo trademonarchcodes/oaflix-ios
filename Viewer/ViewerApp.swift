@@ -365,14 +365,18 @@ struct DetailView: View {
                     Button { trailer = true } label: { Label("Watch trailer", systemImage: "play.rectangle").frame(maxWidth: .infinity).padding().background(panel, in: RoundedRectangle(cornerRadius: 10)) }
                 }
                 if !store.offlineMode {
-                    Button { Task { await store.toggle(title.id) } } label: { Label(store.likes.contains(title.id) ? "In My List" : "My List", systemImage: store.likes.contains(title.id) ? "checkmark" : "plus").frame(maxWidth: .infinity).padding().background(panel, in: RoundedRectangle(cornerRadius: 10)) }
+                    GuidedFeature(id: "my-list", title: "Save a title", detail: "My List keeps titles you want to watch. Tap again to remove a saved title.", instruction: "Tap the highlighted My List button to change its saved status if you wish.", token: String(store.likes.contains(title.id))) {
+                        Button { Task { await store.toggle(title.id) } } label: { Label(store.likes.contains(title.id) ? "In My List" : "My List", systemImage: store.likes.contains(title.id) ? "checkmark" : "plus").frame(maxWidth: .infinity).padding().background(panel, in: RoundedRectangle(cornerRadius: 10)) }
+                    }
                 }
                 Text(title.synopsis ?? "").font(.body)
                 if !store.catalog.available(title) && store.downloads.ready(title.id) == nil {
                     Text("Coming soon").foregroundStyle(accent)
                     if !store.offlineMode {
-                        Button { Task { await store.toggleReminder(title) } } label: {
-                            Label(store.reminders.contains(title.id) ? "Reminder set" : "Remind me", systemImage: store.reminders.contains(title.id) ? "bell.fill" : "bell").frame(maxWidth: .infinity).padding().background(panel, in: RoundedRectangle(cornerRadius: 10))
+                        GuidedFeature(id: "release-reminder", title: "Release reminders", detail: "Save a reminder for an upcoming title. Tap again to remove it.", instruction: "Tap the highlighted reminder button if you want to change its status.", token: String(store.reminders.contains(title.id))) {
+                            Button { Task { await store.toggleReminder(title) } } label: {
+                                Label(store.reminders.contains(title.id) ? "Reminder set" : "Remind me", systemImage: store.reminders.contains(title.id) ? "bell.fill" : "bell").frame(maxWidth: .infinity).padding().background(panel, in: RoundedRectangle(cornerRadius: 10))
+                            }
                         }
                     }
                 }
