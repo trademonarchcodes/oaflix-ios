@@ -21,6 +21,11 @@ struct Title: Codable, Identifiable, Hashable {
     var episode_number: Int?
     var episode_title: String?
     var intro_id: String?
+    var intro_start_seconds: Double?
+    var intro_end_seconds: Double?
+    var audio_tracks: [AudioTrack]?
+    var part_number: Int?
+    var content_warnings: [String]?
     var subtitle_tracks: [SubtitleTrack]?
     var playback_sources: [Rendition]?
     var content_rating: String?
@@ -42,10 +47,66 @@ struct Title: Codable, Identifiable, Hashable {
     }
     var displayName: String { episode_title ?? title }
     var featurePath: String? {
-        playback_sources?.first(where: { $0.isDefault == true })?.path ?? video_path ?? playback_sources?.first?.path ?? video_url
+        if let preferred = playback_sources?.first(where: { $0.isDefault == true && !$0.path.isEmpty }) { return preferred.path }
+        if let path = video_path, !path.isEmpty { return path }
+        if let path = playback_sources?.first(where: { !$0.path.isEmpty })?.path { return path }
+        if let url = video_url, !url.isEmpty { return url }
+        return nil
+    }
+    func source(quality: PlayerQuality, audio: AudioTrack? = nil) -> String? {
+        // Studio publishes alternate-language video renditions under audio_tracks.
+        if let audio, !audio.path.isEmpty { return audio.path }
+        guard let height = quality.maxHeight else { return featurePath }
+        let options = (playback_sources ?? []).filter { !$0.path.isEmpty && ($0.height ?? 0) > 0 }
+            .sorted { ($0.height ?? 0) < ($1.height ?? 0) }
+        return options.last(where: { ($0.height ?? 0) <= height })?.path ?? options.first?.path ?? featurePath
+    }
+    var playbackLabel: String {
+        switch kind {
+        case "episode": return "S\(season_number ?? 1) · E\(episode_number ?? 1)"
+        case "movie_part": return "Part \(part_number ?? 1)"
+        default: return kind.replacingOccurrences(of: "_", with: " ").capitalized
+        }
     }
 }
 struct SubtitleTrack: Codable, Hashable { let path: String; var label: String?; var language: String? }
+enum PlaybackSubtitlePolicy {
+    static func automatic(_ tracks: [SubtitleTrack], languages: [String]) -> SubtitleTrack? {
+        func code(_ raw: String) -> String {
+            raw.lowercased().replacingOccurrences(of: "_", with: "-").split(separator: "-").first.map(String.init) ?? ""
+        }
+        for preferred in languages {
+            if let matching = tracks.first(where: { !$0.path.isEmpty && $0.language.map(code) == code(preferred) }) { return matching }
+        }
+        return tracks.first(where: { !$0.path.isEmpty })
+    }
+}
+struct AudioTrack: Codable, Hashable {
+    let path: String
+    var label: String?
+    var language: String?
+    var displayLabel: String { label ?? language ?? "Audio" }
+}
+enum PlayerQuality: String, CaseIterable, Identifiable {
+    case auto = "Auto", dataSaver = "Data Saver", standard = "Standard", high = "High"
+    var id: String { rawValue }
+    var maxHeight: Int? {
+        switch self {
+        case .auto: return nil
+        case .dataSaver: return 360
+        case .standard: return 480
+        case .high: return 1080
+        }
+    }
+    var peakBitRate: Double {
+        switch self {
+        case .auto: return 0
+        case .dataSaver: return 1_000_000
+        case .standard: return 2_500_000
+        case .high: return 8_000_000
+        }
+    }
+}
 struct Rendition: Codable, Hashable {
     let path: String
     var height: Int?
@@ -77,6 +138,12 @@ struct Catalog {
         }
     }
     func nextEpisode(after title: Title) -> Title? {
+        if title.kind == "movie_part", let parentID = title.parent_content_id {
+            let parts = titles.filter { $0.kind == "movie_part" && $0.parent_content_id == parentID && available($0) }
+                .sorted { ($0.part_number ?? 0) < ($1.part_number ?? 0) }
+            guard let index = parts.firstIndex(where: { $0.id == title.id }), index + 1 < parts.count else { return nil }
+            return parts[index + 1]
+        }
         guard title.kind == "episode", let parentID = title.parent_content_id,
               let parent = titles.first(where: { $0.id == parentID && $0.kind == "series" }) else { return nil }
         let episodes = children(parent)
@@ -101,6 +168,14 @@ struct Cursor: Codable, Equatable {
 }
 enum PlaybackTimeline {
     static let nextCountdownSeconds = 5
+    static func skipTarget(kind: Segment.Kind, duration: Double, position: Double, introStart: Double?, introEnd: Double?) -> Cursor? {
+        if kind == .creator { return Cursor(kind: .feature, seconds: 0) }
+        guard kind == .feature, duration.isFinite, position.isFinite,
+              let end = introEnd, end.isFinite, end > 0, end < duration else { return nil }
+        let start = max(0, introStart ?? 0)
+        guard start.isFinite, start < end, position >= start, position < end else { return nil }
+        return Cursor(kind: .feature, seconds: end)
+    }
     static func nextHint(kind: Segment.Kind, duration: Double, position: Double) -> Int? {
         guard kind == .feature, duration.isFinite, duration > 0, position.isFinite, position >= 0 else { return nil }
         let remaining = duration - position

@@ -221,7 +221,7 @@ actor Backend {
     }
     func catalog() async throws -> Catalog {
         let token = try await valid().access_token
-        let fields = "id,title,synopsis,poster_url,poster_path,backdrop_url,backdrop_path,video_url,video_path,release_date,genres,content_type,is_featured,is_published,moderation_status,parent_content_id,season_number,episode_number,episode_title,intro_id,subtitle_tracks,playback_sources,content_rating,runtime_minutes"
+        let fields = "id,title,synopsis,poster_url,poster_path,backdrop_url,backdrop_path,video_url,video_path,release_date,genres,content_type,is_featured,is_published,moderation_status,parent_content_id,season_number,episode_number,episode_title,intro_id,intro_start_seconds,intro_end_seconds,subtitle_tracks,audio_tracks,playback_sources,part_number,content_rating,content_warnings,runtime_minutes"
         let published: [Title] = try await request("/rest/v1/movies?select=\(fields)&is_published=eq.true&moderation_status=eq.approved&archived_at=is.null&order=created_at.desc", token: token)
         let featured: [Title] = try await request("/rest/v1/movies?select=id,title,synopsis,poster_url,poster_path,backdrop_url,backdrop_path,release_date,genres,content_type,is_featured,is_published,moderation_status,content_rating,runtime_minutes&is_featured=eq.true&content_type=in.(movie,series)&archived_at=is.null&order=created_at.desc", token: token)
         var seen = Set<String>()

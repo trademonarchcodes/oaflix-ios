@@ -41,6 +41,7 @@ let panel = Color(red: 24/255, green: 24/255, blue: 24/255)
     func signOut() async { await api.signOut(); account = nil; catalog = Catalog(); likes = []; error = nil }
 }
 @main struct OAFLIXApp: App {
+    @UIApplicationDelegateAdaptor(ViewerAppDelegate.self) private var appDelegate
     @StateObject private var store = ViewerStore()
     var body: some Scene {
         WindowGroup {
