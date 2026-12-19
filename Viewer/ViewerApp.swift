@@ -129,7 +129,7 @@ let panel = Color(red: 24/255, green: 24/255, blue: 24/255)
     @StateObject private var store = ViewerStore()
     var body: some Scene {
         WindowGroup {
-            Group {
+            ViewerLaunchRoot {
                 if store.restoring { ZStack { ink.ignoresSafeArea(); ProgressView().tint(accent) } }
                 else if store.account == nil { SignInView(store: store) }
                 else { MainTabs(store: store) }
