@@ -38,6 +38,7 @@ import UIKit
     private var featureSourcePath: String?
     private var screenToken: NSObjectProtocol?
     private var active = false
+    private var recordedView = false
     private var generation = 0
     private var seeking = false
     private var lastSync = Date.distantPast
@@ -84,6 +85,11 @@ import UIKit
             installObservers()
             preparing = false
             load(index: startIndex, time: cursor.kind == entries[startIndex].0.kind ? cursor.seconds : 0, autoplay: true)
+            if !recordedView {
+                recordedView = true
+                let api = api, id = title.id, owner = accountID
+                Task { try? await api.recordViewerView(id, accountID: owner) }
+            }
             await selectSubtitle(selectedSubtitle, automatic: subtitleAutomatic)
         } catch {
             guard active, generation == token else { return }

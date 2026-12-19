@@ -259,3 +259,190 @@ actor Backend {
         }
     }
 }
+
+
+struct ViewerProfile: Codable, Equatable {
+    let id: String
+    let email: String?
+    let createdAt: String?
+    var displayName: String
+    var avatarURL: String?
+    var name: String { displayName.isEmpty ? "OAFLIX Viewer" : displayName }
+}
+struct ViewerHistory: Identifiable, Equatable {
+    let id: String
+    let lastWatched: String?
+    let positionMS: Int
+    let durationMS: Int
+    var progress: Double {
+        guard durationMS > 0 else { return 0 }
+        return min(max(Double(positionMS) / Double(durationMS), 0), 1)
+    }
+}
+struct CreatorRequest {
+    var name = ""
+    var whatsapp = ""
+    var phone = ""
+    var email = ""
+    var introduction = ""
+    var kind = "both"
+    var portfolio = ""
+    var valid: Bool {
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        [whatsapp, phone, email].contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+}
+
+extension Backend {
+    private struct ProfileUser: Decodable { let id: String; let email: String?; let created_at: String? }
+    private struct ProfileRow: Decodable { let display_name: String?; let avatar_url: String? }
+    private struct ViewRow: Decodable { let movie_id: String; let created_at: String? }
+    private struct ProgressRow: Decodable {
+        let movie_id: String
+        let position_ms: Int
+        let duration_ms: Int
+        let updated_at: String?
+    }
+    func viewerProfile() async throws -> ViewerProfile {
+        let auth = try await valid()
+        let user: ProfileUser = try await request("/auth/v1/user", token: auth.access_token)
+        guard user.id == auth.user.id else { throw BackendError.session }
+        let rows: [ProfileRow] = try await request("/rest/v1/profiles?select=display_name,avatar_url&user_id=eq.\(auth.user.id)", token: auth.access_token)
+        guard session?.user.id == auth.user.id else { throw CancellationError() }
+        return ViewerProfile(id: auth.user.id, email: user.email, createdAt: user.created_at,
+                             displayName: rows.first?.display_name ?? "", avatarURL: rows.first?.avatar_url)
+    }
+    func saveViewerProfile(name rawName: String, jpeg: Data?) async throws -> ViewerProfile {
+        let auth = try await valid()
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 100 else {
+            throw BackendError.authFailure("Enter a display name of 1–100 characters.")
+        }
+        var body: [String: Any] = ["user_id": auth.user.id, "display_name": name]
+        if let jpeg {
+            guard !jpeg.isEmpty, jpeg.count <= 4 * 1024 * 1024, UUID(uuidString: auth.user.id) != nil else {
+                throw BackendError.authFailure("Choose a smaller profile photo.")
+            }
+            let path = auth.user.id + "/" + UUID().uuidString.lowercased() + ".jpg"
+            guard let url = URL(string: base + "/storage/v1/object/profile-avatars/" + path) else { throw BackendError.invalidURL }
+            var upload = URLRequest(url: url, timeoutInterval: 60)
+            upload.httpMethod = "POST"
+            upload.setValue(key, forHTTPHeaderField: "apikey")
+            upload.setValue("Bearer " + auth.access_token, forHTTPHeaderField: "Authorization")
+            upload.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+            upload.setValue("3600", forHTTPHeaderField: "Cache-Control")
+            upload.setValue("false", forHTTPHeaderField: "x-upsert")
+            upload.httpBody = jpeg
+            let (_, response) = try await transport(upload)
+            guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
+                throw BackendError.authFailure("Could not upload your profile photo. Please retry.")
+            }
+            body["avatar_url"] = base + "/storage/v1/object/public/profile-avatars/" + path
+        }
+        guard session?.user.id == auth.user.id else { throw CancellationError() }
+        _ = try await raw("/rest/v1/profiles?on_conflict=user_id", method: "POST", token: auth.access_token,
+                          body: body, prefer: "resolution=merge-duplicates,return=minimal")
+        guard session?.user.id == auth.user.id else { throw CancellationError() }
+        return try await viewerProfile()
+    }
+    private func confirmCurrentPassword(_ password: String) async throws -> Session {
+        let old = try await valid()
+        guard !password.isEmpty, let email = old.user.email, !email.isEmpty else {
+            throw BackendError.authFailure("Enter your current password.")
+        }
+        generation += 1
+        refreshTask?.cancel(); refreshTask = nil
+        let current = generation
+        let value: Session = try await request("/auth/v1/token?grant_type=password", method: "POST", body: ["email": email, "password": password])
+        guard generation == current, session?.user.id == old.user.id, value.user.id == old.user.id else {
+            throw BackendError.session
+        }
+        let checked = try normalized(value)
+        try accept(checked)
+        return checked
+    }
+    func updateViewerEmail(currentPassword: String, email: String) async throws {
+        let newEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard newEmail.contains("@"), !newEmail.isEmpty else { throw BackendError.authFailure("Enter a valid email address.") }
+        let auth = try await confirmCurrentPassword(currentPassword)
+        guard newEmail.caseInsensitiveCompare(auth.user.email ?? "") != .orderedSame else {
+            throw BackendError.authFailure("Enter a different email address.")
+        }
+        _ = try await raw("/auth/v1/user", method: "PUT", token: auth.access_token, body: ["email": newEmail])
+    }
+    func updateViewerPassword(currentPassword: String, newPassword: String) async throws {
+        guard newPassword.count >= 8 else { throw BackendError.authFailure("Use at least 8 characters for the new password.") }
+        let auth = try await confirmCurrentPassword(currentPassword)
+        _ = try await raw("/auth/v1/user", method: "PUT", token: auth.access_token, body: ["password": newPassword])
+    }
+    func deleteViewerAccount(currentPassword: String) async throws {
+        let auth = try await confirmCurrentPassword(currentPassword)
+        _ = try await raw("/functions/v1/delete-account", method: "POST", token: auth.access_token, body: [:])
+        clearLocalViewerHistory(accountID: auth.user.id)
+        if session?.user.id == auth.user.id { signOut() }
+    }
+    func recordViewerView(_ movieID: String, accountID: String) async throws {
+        let auth = try await valid()
+        guard auth.user.id == accountID else { return }
+        _ = try await raw("/rest/v1/movie_views", method: "POST", token: auth.access_token,
+                          body: ["user_id": auth.user.id, "movie_id": movieID], prefer: "return=minimal")
+    }
+    func viewerHistory() async throws -> [ViewerHistory] {
+        let auth = try await valid()
+        let views: [ViewRow] = try await request("/rest/v1/movie_views?select=movie_id,created_at&user_id=eq.\(auth.user.id)&order=created_at.desc&limit=1000", token: auth.access_token)
+        let progress: [ProgressRow] = try await request("/rest/v1/watch_progress?select=movie_id,position_ms,duration_ms,updated_at&user_id=eq.\(auth.user.id)&order=updated_at.desc", token: auth.access_token)
+        guard session?.user.id == auth.user.id else { throw CancellationError() }
+        var byID: [String: ViewerHistory] = [:]
+        for view in views where byID[view.movie_id] == nil {
+            byID[view.movie_id] = ViewerHistory(id: view.movie_id, lastWatched: view.created_at, positionMS: 0, durationMS: 0)
+        }
+        for row in progress {
+            let date = max(byID[row.movie_id]?.lastWatched ?? "", row.updated_at ?? "")
+            byID[row.movie_id] = ViewerHistory(id: row.movie_id, lastWatched: date.isEmpty ? nil : date,
+                                              positionMS: row.position_ms, durationMS: row.duration_ms)
+        }
+        return byID.values.sorted { ($0.lastWatched ?? "") > ($1.lastWatched ?? "") }
+    }
+    private func clearLocalViewerHistory(accountID: String, movieID: String? = nil) {
+        let prefix = "oaflix.resume.\(accountID)."
+        if let movieID { UserDefaults.standard.removeObject(forKey: prefix + movieID) }
+        else {
+            for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix(prefix) {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+    }
+    func removeViewerHistory(movieID: String? = nil) async throws {
+        let auth = try await valid()
+        let userFilter = "user_id=eq.\(auth.user.id)"
+        let filter = userFilter + (movieID.map { "&movie_id=eq.\($0)" } ?? "")
+        _ = try await raw("/rest/v1/movie_views?" + filter, method: "DELETE", token: auth.access_token)
+        _ = try await raw("/rest/v1/watch_progress?" + filter, method: "DELETE", token: auth.access_token)
+        clearLocalViewerHistory(accountID: auth.user.id, movieID: movieID)
+    }
+    func sendViewerFeedback(category: String, subject: String, message: String) async throws {
+        let auth = try await valid()
+        let cleanSubject = subject.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanMessage = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ["general", "suggestion", "problem", "playback", "account"].contains(category),
+              !cleanSubject.isEmpty, !cleanMessage.isEmpty else { throw BackendError.authFailure("Enter a subject and your feedback.") }
+        _ = try await raw("/rest/v1/viewer_feedback", method: "POST", token: auth.access_token,
+                          body: ["user_id": auth.user.id, "category": category, "subject": cleanSubject, "message": cleanMessage], prefer: "return=minimal")
+    }
+    func submitCreatorRequest(_ form: CreatorRequest) async throws {
+        let auth = try await valid()
+        guard form.valid, ["movies", "videos", "both"].contains(form.kind) else {
+            throw BackendError.authFailure("Enter your name and at least one contact method.")
+        }
+        func optional(_ value: String) -> Any {
+            let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleaned.isEmpty { return NSNull() }
+            return cleaned
+        }
+        let body: [String: Any] = ["user_id": auth.user.id, "applicant_name": form.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                                  "whatsapp_number": optional(form.whatsapp), "phone_number": optional(form.phone),
+                                  "email": optional(form.email), "introduction": optional(form.introduction),
+                                  "creator_type": form.kind, "portfolio_url": optional(form.portfolio)]
+        _ = try await raw("/rest/v1/creator_applications", method: "POST", token: auth.access_token, body: body, prefer: "return=minimal")
+    }
+}

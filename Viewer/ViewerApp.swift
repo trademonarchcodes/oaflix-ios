@@ -92,7 +92,6 @@ struct SignInView: View {
 }
 struct MainTabs: View {
     @ObservedObject var store: ViewerStore
-    @AppStorage("oaflix.autonext") private var autoNext = true
     @State private var selected = "Home"
     @State private var query = ""
     var body: some View {
@@ -120,13 +119,8 @@ struct MainTabs: View {
             }.tabItem { Label("Discover", systemImage: "magnifyingglass") }.tag("Discover")
             NavigationStack { TitleGrid(store: store, titles: store.catalog.titles.filter { store.likes.contains($0.id) }, heading: "My List") }
                 .tabItem { Label("My List", systemImage: "heart") }.tag("My List")
-            NavigationStack {
-                List {
-                    Section("Account") { Text(store.account?.email ?? "OAFLIX account"); Button("Sign out", role: .destructive) { Task { await store.signOut() } } }
-                    Section("Playback") { Toggle("Auto Next Episode", isOn: $autoNext) }
-                    Section("App") { Text("OAFLIX Viewer • iOS development preview"); Link("OAFLIX website", destination: URL(string: "https://oaflix.pages.dev")!) }
-                }.navigationTitle("Profile")
-            }.tabItem { Label("Profile", systemImage: "person.crop.circle") }.tag("Profile")
+            NavigationStack { ViewerProfileView(store: store) }
+                .tabItem { Label("Profile", systemImage: "person.crop.circle") }.tag("Profile")
         }
         .alert("OAFLIX", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
             Button("Retry") { Task { await store.reload() } }
