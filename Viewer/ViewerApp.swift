@@ -84,7 +84,20 @@ struct MainTabs: View {
     @State private var query = ""
     var body: some View {
         TabView(selection: $selected) {
-            NavigationStack { HomeView(store: store).navigationTitle("OAFLIX").navigationBarTitleDisplayMode(.inline) }
+            NavigationStack {
+                HomeView(store: store)
+                    .navigationTitle("OAFLIX")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .principal) {
+                            HStack(spacing: 7) {
+                                Image("Brand").resizable().scaledToFit().frame(width: 25, height: 25)
+                                    .accessibilityHidden(true)
+                                Text("OAFLIX").font(.headline)
+                            }
+                        }
+                    }
+            }
                 .tabItem { Label("Home", systemImage: "house.fill") }.tag("Home")
             NavigationStack { TitleGrid(store: store, titles: store.catalog.titles.filter { $0.kind == "short_clip" && store.catalog.available($0) }, heading: "Shorts") }
                 .tabItem { Label("Shorts", systemImage: "play.rectangle") }.tag("Shorts")
