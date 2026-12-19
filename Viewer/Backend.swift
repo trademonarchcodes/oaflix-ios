@@ -11,11 +11,13 @@ struct Session: Codable {
     var expiry: Double { expires_at ?? 0 }
 }
 enum BackendError: LocalizedError {
-    case response(Int), session, media, invalidURL
+    case response(Int), authFailure(String), session, sessionStorage, media, invalidURL
     var errorDescription: String? {
         switch self {
         case .response(let code): return "OAFLIX connection failed (\(code)). Please retry."
+        case .authFailure(let message): return message
         case .session: return "Please sign in again."
+        case .sessionStorage: return "Your session could not be saved securely. Please restart OAFLIX and try again."
         case .media: return "This video is not available right now."
         case .invalidURL: return "Invalid media link."
         }
@@ -33,20 +35,61 @@ enum Vault {
     }
     static func save(_ value: Session) throws {
         let data = try JSONEncoder().encode(value)
-        clear()
+        let update = [kSecValueData as String: data] as CFDictionary
+        let status = SecItemUpdate(query as CFDictionary, update)
+        if status == errSecSuccess { return }
+        guard status == errSecItemNotFound else { throw BackendError.sessionStorage }
         var item = query
         item[kSecValueData as String] = data
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw BackendError.session }
+        guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw BackendError.sessionStorage }
     }
     static func clear() { SecItemDelete(query as CFDictionary) }
 }
+enum SessionPolicy {
+    static var permitsMemoryOnlySession: Bool {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return false
+        #endif
+    }
+}
+
 actor Backend {
     private let base = "https://ucmjkynbsuwvaqtfzrcq.supabase.co"
     private let key = "sb_publishable_M-YFR6WlHVbmPQiq6GY3Yg_-6ec8GOP"
-    private var session: Session? = Vault.load()
+    private let transport: @Sendable (URLRequest) async throws -> (Data, URLResponse)
+    private let saveSession: @Sendable (Session) throws -> Void
+    private let clearSession: @Sendable () -> Void
+    private let permitsMemoryOnlySession: Bool
+    private var session: Session?
+    init(
+        transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) },
+        initialSession: Session? = Vault.load(),
+        saveSession: @escaping @Sendable (Session) throws -> Void = { try Vault.save($0) },
+        clearSession: @escaping @Sendable () -> Void = { Vault.clear() },
+        permitsMemoryOnlySession: Bool = SessionPolicy.permitsMemoryOnlySession
+    ) {
+        self.transport = transport
+        self.session = initialSession
+        self.saveSession = saveSession
+        self.clearSession = clearSession
+        self.permitsMemoryOnlySession = permitsMemoryOnlySession
+    }
+    private func accept(_ value: Session) throws {
+        do { try saveSession(value) }
+        catch {
+            // Unsigned hosted simulators can lack Keychain entitlements. Retain
+            // the authenticated session only in RAM, never in UserDefaults or files.
+            guard permitsMemoryOnlySession else { throw BackendError.sessionStorage }
+            clearSession()
+        }
+        session = value
+    }
     private var refreshTask: Task<Session, Error>?
     private var generation = 0
+    private struct AuthErrorPayload: Decodable { let error_code: String?; let code: String? }
     private struct Signed: Codable { let path: String?; let signedURL: String? }
     private struct Like: Codable { let movie_id: String }
     private struct Watch: Codable { let movie_id: String; let position_ms: Int; let duration_ms: Int }
@@ -67,9 +110,24 @@ actor Backend {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         if let prefer { request.setValue(prefer, forHTTPHeaderField: "Prefer") }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await transport(request)
         guard let status = (response as? HTTPURLResponse)?.statusCode, 200..<300 ~= status else {
-            throw BackendError.response((response as? HTTPURLResponse)?.statusCode ?? 0)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if path.hasPrefix("/auth/v1/token") {
+                let error = try? JSONDecoder().decode(AuthErrorPayload.self, from: data)
+                switch error?.error_code ?? error?.code {
+                case "invalid_credentials": throw BackendError.authFailure("Incorrect email or password. Please try again.")
+                case "email_not_confirmed": throw BackendError.authFailure("Verify your email address before signing in.")
+                case "over_request_rate_limit", "over_email_send_rate_limit": throw BackendError.authFailure("Too many attempts. Wait a moment and try again.")
+                case "captcha_failed": throw BackendError.authFailure("The security check could not be completed. Please try again.")
+                default:
+                    if status == 429 { throw BackendError.authFailure("Too many attempts. Wait a moment and try again.") }
+                    if status == 400 && method == "POST" && path.contains("grant_type=password") {
+                        throw BackendError.authFailure("Could not sign in. Check your email, password and email verification.")
+                    }
+                }
+            }
+            throw BackendError.response(status)
         }
         return data
     }
@@ -84,8 +142,7 @@ actor Backend {
         let result: Session = try await request("/auth/v1/token?grant_type=password", method: "POST", body: ["email": email, "password": password])
         guard current == generation else { throw CancellationError() }
         let value = normalized(result)
-        try Vault.save(value)
-        session = value
+        try accept(value)
         return value.user
     }
     func restore() async throws -> Account? {
@@ -93,7 +150,7 @@ actor Backend {
         return try await valid().user
     }
     func signOut() {
-        generation += 1; refreshTask?.cancel(); refreshTask = nil; session = nil; Vault.clear()
+        generation += 1; refreshTask?.cancel(); refreshTask = nil; session = nil; clearSession()
     }
     private func valid() async throws -> Session {
         guard let session else { throw BackendError.session }
@@ -108,8 +165,7 @@ actor Backend {
         defer { if generation == current { refreshTask = nil } }
         let refreshed = try await task.value
         guard generation == current else { throw CancellationError() }
-        try Vault.save(refreshed)
-        self.session = refreshed
+        try accept(refreshed)
         return refreshed
     }
     private func resolved(_ raw: String) -> URL? {

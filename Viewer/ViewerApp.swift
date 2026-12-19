@@ -19,12 +19,12 @@ let panel = Color(red: 24/255, green: 24/255, blue: 24/255)
             if account != nil { await reload() }
         } catch { self.error = error.localizedDescription }
     }
-    func signIn(_ email: String, _ password: String) async {
-        guard !busy else { return }
+    @discardableResult func signIn(_ email: String, _ password: String) async -> Bool {
+        guard !busy else { return false }
         busy = true; error = nil
         defer { busy = false }
-        do { account = try await api.signIn(email: email, password: password); await reload() }
-        catch { self.error = error.localizedDescription }
+        do { account = try await api.signIn(email: email, password: password); await reload(); return true }
+        catch { self.error = error.localizedDescription; return false }
     }
     func reload() async {
         error = nil
@@ -69,7 +69,7 @@ struct SignInView: View {
                 SecureField("Password", text: $password).textContentType(.password).padding().background(panel, in: RoundedRectangle(cornerRadius: 10))
                 if let error = store.error { Text(error).foregroundStyle(.red).font(.callout) }
                 Button {
-                    Task { await store.signIn(email.trimmingCharacters(in: .whitespacesAndNewlines), password); password = "" }
+                    Task { if await store.signIn(email.trimmingCharacters(in: .whitespacesAndNewlines), password) { password = "" } }
                 } label: { ZStack { Text("Sign in").fontWeight(.bold).opacity(store.busy ? 0 : 1); if store.busy { ProgressView().tint(.white) } }.frame(maxWidth: .infinity).padding().background(accent, in: RoundedRectangle(cornerRadius: 10)).foregroundStyle(.white) }
                     .disabled(store.busy || email.isEmpty || password.isEmpty)
                 Link("Create an account or reset password", destination: URL(string: "https://oaflix.pages.dev/auth.html")!).font(.footnote)
