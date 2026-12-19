@@ -11,12 +11,13 @@ struct Session: Codable {
     var expiry: Double { expires_at ?? 0 }
 }
 enum BackendError: LocalizedError {
-    case response(Int), authFailure(String), session, sessionStorage, media, invalidURL
+    case response(Int), authFailure(String), rejectedRefresh, invalidSessionResponse, session, sessionStorage, media, invalidURL
     var errorDescription: String? {
         switch self {
         case .response(let code): return "OAFLIX connection failed (\(code)). Please retry."
         case .authFailure(let message): return message
-        case .session: return "Please sign in again."
+        case .session, .rejectedRefresh: return "Your session expired. Please sign in again."
+        case .invalidSessionResponse: return "OAFLIX received an invalid session response. Please retry."
         case .sessionStorage: return "Your session could not be saved securely. Please restart OAFLIX and try again."
         case .media: return "This video is not available right now."
         case .invalidURL: return "Invalid media link."
@@ -89,7 +90,16 @@ actor Backend {
     }
     private var refreshTask: Task<Session, Error>?
     private var generation = 0
-    private struct AuthErrorPayload: Decodable { let error_code: String?; let code: String? }
+    private struct AuthErrorPayload: Decodable {
+        let code: String?
+        private enum CodingKeys: String, CodingKey { case error_code, code }
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            // Supabase can include a numeric legacy "code" alongside the string error_code.
+            code = (try? values.decode(String.self, forKey: .error_code)) ??
+                   (try? values.decode(String.self, forKey: .code))
+        }
+    }
     private struct Signed: Codable { let path: String?; let signedURL: String? }
     private struct Like: Codable { let movie_id: String }
     private struct Watch: Codable { let movie_id: String; let position_ms: Int; let duration_ms: Int }
@@ -115,7 +125,12 @@ actor Backend {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             if path.hasPrefix("/auth/v1/token") {
                 let error = try? JSONDecoder().decode(AuthErrorPayload.self, from: data)
-                switch error?.error_code ?? error?.code {
+                if path.contains("grant_type=refresh_token"), let code = error?.code,
+                   (400..<500).contains(status),
+                   ["refresh_token_not_found", "refresh_token_already_used", "session_not_found", "session_expired", "user_not_found", "user_banned"].contains(code) {
+                    throw BackendError.rejectedRefresh
+                }
+                switch error?.code {
                 case "invalid_credentials": throw BackendError.authFailure("Incorrect email or password. Please try again.")
                 case "email_not_confirmed": throw BackendError.authFailure("Verify your email address before signing in.")
                 case "over_request_rate_limit", "over_email_send_rate_limit": throw BackendError.authFailure("Too many attempts. Wait a moment and try again.")
@@ -131,17 +146,24 @@ actor Backend {
         }
         return data
     }
-    private func normalized(_ session: Session) -> Session {
-        Session(access_token: session.access_token, refresh_token: session.refresh_token,
+    private func normalized(_ session: Session) throws -> Session {
+        guard !session.access_token.isEmpty, !session.refresh_token.isEmpty, !session.user.id.isEmpty else {
+            throw BackendError.invalidSessionResponse
+        }
+        return Session(access_token: session.access_token, refresh_token: session.refresh_token,
                 expires_at: session.expires_at ?? Date().timeIntervalSince1970 + (session.expires_in ?? 3600),
                 expires_in: session.expires_in, user: session.user)
     }
     func signIn(email: String, password: String) async throws -> Account {
         generation += 1
+        refreshTask?.cancel(); refreshTask = nil
         let current = generation
-        let result: Session = try await request("/auth/v1/token?grant_type=password", method: "POST", body: ["email": email, "password": password])
+        let result: Session
+        do {
+            result = try await request("/auth/v1/token?grant_type=password", method: "POST", body: ["email": email.trimmingCharacters(in: .whitespacesAndNewlines), "password": password])
+        } catch is DecodingError { throw BackendError.invalidSessionResponse }
         guard current == generation else { throw CancellationError() }
-        let value = normalized(result)
+        let value = try normalized(result)
         try accept(value)
         return value.user
     }
@@ -158,15 +180,23 @@ actor Backend {
         if let refreshTask { return try await refreshTask.value }
         let current = generation
         let task = Task { () throws -> Session in
-            let value: Session = try await self.request("/auth/v1/token?grant_type=refresh_token", method: "POST", body: ["refresh_token": session.refresh_token])
-            return self.normalized(value)
+            do {
+                let value: Session = try await self.request("/auth/v1/token?grant_type=refresh_token", method: "POST", body: ["refresh_token": session.refresh_token])
+                guard current == self.generation else { throw CancellationError() }
+                let refreshed = try self.normalized(value)
+                try self.accept(refreshed)
+                return refreshed
+            } catch BackendError.rejectedRefresh {
+                if current == self.generation {
+                    self.session = nil
+                    self.clearSession()
+                }
+                throw BackendError.rejectedRefresh
+            }
         }
         refreshTask = task
         defer { if generation == current { refreshTask = nil } }
-        let refreshed = try await task.value
-        guard generation == current else { throw CancellationError() }
-        try accept(refreshed)
-        return refreshed
+        return try await task.value
     }
     private func resolved(_ raw: String) -> URL? {
         if let url = URL(string: raw), url.scheme == "https" { return url }

@@ -58,6 +58,7 @@ struct SignInView: View {
     @ObservedObject var store: ViewerStore
     @State private var email = ""
     @State private var password = ""
+    @State private var showPassword = false
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -65,8 +66,19 @@ struct SignInView: View {
                 Text("OAFLIX").font(.system(size: 40, weight: .black)).foregroundStyle(accent)
                 Text("Welcome back").font(.largeTitle.bold())
                 Text("Sign in with your existing OAFLIX account.").foregroundStyle(.secondary)
-                TextField("Email address", text: $email).textContentType(.emailAddress).textInputAutocapitalization(.never).keyboardType(.emailAddress).padding().background(panel, in: RoundedRectangle(cornerRadius: 10))
-                SecureField("Password", text: $password).textContentType(.password).padding().background(panel, in: RoundedRectangle(cornerRadius: 10))
+                TextField("Email address", text: $email).textContentType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.emailAddress).padding().background(panel, in: RoundedRectangle(cornerRadius: 10))
+                HStack {
+                    Group {
+                        if showPassword {
+                            TextField("Password", text: $password).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        } else {
+                            SecureField("Password", text: $password).textContentType(.password)
+                        }
+                    }
+                    Button { showPassword.toggle() } label: {
+                        Image(systemName: showPassword ? "eye.slash" : "eye")
+                    }.accessibilityLabel(showPassword ? "Hide password" : "Show password")
+                }.padding().background(panel, in: RoundedRectangle(cornerRadius: 10))
                 if let error = store.error { Text(error).foregroundStyle(.red).font(.callout) }
                 Button {
                     Task { if await store.signIn(email.trimmingCharacters(in: .whitespacesAndNewlines), password) { password = "" } }
