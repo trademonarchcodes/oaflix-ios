@@ -23,15 +23,17 @@ struct VideoSurface: UIViewRepresentable {
 
 @MainActor struct PlayerScreen: View {
     @ObservedObject var store: ViewerStore
+    private let offlineOnly: Bool
+    private let trailerPath: String?
     @State private var activeTitle: Title
     @State private var preferLandscape = true
     @State private var originalBrightness: CGFloat?
-    init(store: ViewerStore, title: Title) {
-        self.store = store
+    init(store: ViewerStore, title: Title, offlineOnly: Bool = false, trailerPath: String? = nil) {
+        self.store = store; self.offlineOnly = offlineOnly; self.trailerPath = trailerPath
         _activeTitle = State(initialValue: title)
     }
     var body: some View {
-        EpisodePlayerScreen(store: store, title: activeTitle, preferLandscape: $preferLandscape, onNext: { activeTitle = $0 })
+        EpisodePlayerScreen(store: store, title: activeTitle, offlineOnly: offlineOnly, trailerPath: trailerPath, preferLandscape: $preferLandscape, onNext: { activeTitle = $0 })
             .id(activeTitle.id)
             .background(PlayerOrientationAnchor().frame(width: 0, height: 0))
             .statusBarHidden(true)
@@ -73,18 +75,24 @@ private enum PlayerMenu: String, Identifiable {
     @State private var advancing = false
     @AppStorage("oaflix.autonext") private var autoNext = true
     let onNext: (Title) -> Void
-    var nextEpisode: Title? { store.catalog.nextEpisode(after: title) }
+    var nextEpisode: Title? {
+        guard !playback.isPreview, let next = store.catalog.nextEpisode(after: title) else { return nil }
+        if playback.isLocal && store.downloads.ready(next.id) == nil { return nil }
+        return next
+    }
     private var ready: Bool { !playback.preparing && playback.failure == nil && playback.length > 0 && !playback.captured }
     private var visible: Bool { controlsVisible && !locked && !playback.captured }
     private var hideKey: String {
         "\(controlsRevision)-\(visible)-\(playback.playing)-\(playback.buffering)-\(scrub != nil)-\(menu != nil)-\(ready)"
     }
-    init(store: ViewerStore, title: Title, preferLandscape: Binding<Bool>, onNext: @escaping (Title) -> Void) {
+    init(store: ViewerStore, title: Title, offlineOnly: Bool = false, trailerPath: String? = nil, preferLandscape: Binding<Bool>, onNext: @escaping (Title) -> Void) {
         self.store = store
         self.title = title
         _preferLandscape = preferLandscape
         self.onNext = onNext
-        _playback = StateObject(wrappedValue: Playback(api: store.api, title: title, catalog: store.catalog, accountID: store.account?.id ?? "guest"))
+        let record = trailerPath == nil ? store.downloads.ready(title.id) : nil
+        let directory = record.map { store.downloads.file($0, $0.feature).deletingLastPathComponent() }
+        _playback = StateObject(wrappedValue: Playback(api: store.api, title: title, catalog: store.catalog, accountID: store.account?.id ?? "guest", localDownload: record, localDirectory: directory, offlineOnly: offlineOnly || store.offlineMode, trailerPath: trailerPath))
     }
 
     var body: some View {
@@ -316,9 +324,9 @@ private enum PlayerMenu: String, Identifiable {
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
-                        optionButton("QUALITY", playback.quality.rawValue, .quality)
+                        if !playback.isLocal && !playback.isPreview { optionButton("QUALITY", playback.quality.rawValue, .quality) }
                         optionButton("SUBS", playback.subtitleAutomatic ? "Auto" : (playback.selectedSubtitle?.label ?? playback.selectedSubtitle?.language ?? "Off"), .subtitles)
-                        optionButton("AUDIO", playback.selectedAudio?.displayLabel ?? "Original", .audio)
+                        if !playback.isLocal && !playback.isPreview { optionButton("AUDIO", playback.selectedAudio?.displayLabel ?? "Original", .audio) }
                         optionButton("SPEED", speedLabel(playback.speed), .speed)
                         if nextEpisode != nil {
                             Button {
@@ -381,15 +389,15 @@ private enum PlayerMenu: String, Identifiable {
                         choice("Auto", selected: playback.subtitleAutomatic) {
                             closeMenu()
                             Task {
-                                let track = PlaybackSubtitlePolicy.automatic(title.subtitle_tracks ?? [], languages: Locale.preferredLanguages)
+                                let track = PlaybackSubtitlePolicy.automatic(playback.downloadedSubtitles, languages: Locale.preferredLanguages)
                                 await playback.selectSubtitle(track, automatic: true)
                             }
                         }
                         choice("Off", selected: !playback.subtitleAutomatic && playback.selectedSubtitle == nil) { closeMenu(); Task { await playback.selectSubtitle(nil) } }
-                        if (title.subtitle_tracks ?? []).isEmpty {
+                        if playback.downloadedSubtitles.isEmpty {
                             Text("No subtitles were uploaded for this title.").font(.caption).foregroundStyle(.secondary)
                         }
-                        ForEach(title.subtitle_tracks ?? [], id: \.path) { track in
+                        ForEach(playback.downloadedSubtitles, id: \.path) { track in
                             choice(track.label ?? track.language ?? "Subtitles", selected: !playback.subtitleAutomatic && track == playback.selectedSubtitle) {
                                 closeMenu()
                                 Task { await playback.selectSubtitle(track) }

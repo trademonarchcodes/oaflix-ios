@@ -6,39 +6,123 @@ let panel = Color(red: 24/255, green: 24/255, blue: 24/255)
 
 @MainActor final class ViewerStore: ObservableObject {
     let api = Backend()
+    let downloads = OfflineLibrary()
     @Published var account: Account?
     @Published var catalog = Catalog()
     @Published var likes: Set<String> = []
     @Published var busy = false
     @Published var restoring = true
     @Published var error: String?
+    @Published var offlineMode = false
+    @Published var history: [ViewerHistory] = []
+    @Published var reminders: Set<String> = []
+    @Published var notificationPreferences: [String: Bool] = [:]
     func restore() async {
         defer { restoring = false }
         do {
             account = try await api.restore()
-            if account != nil { await reload() }
+            if let account { downloads.open(for: account.id); await reload() }
+        } catch let failure as URLError {
+            if [.notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed].contains(failure.code),
+               let cached = await api.cachedOfflineAccount() {
+                downloads.open(for: cached.id)
+                if !downloads.items.isEmpty { account = cached; showOffline(); return }
+                downloads.open(for: nil)
+            }
+            self.error = failure.localizedDescription
         } catch { self.error = error.localizedDescription }
     }
     @discardableResult func signIn(_ email: String, _ password: String) async -> Bool {
         guard !busy else { return false }
         busy = true; error = nil
         defer { busy = false }
-        do { account = try await api.signIn(email: email, password: password); await reload(); return true }
-        catch { self.error = error.localizedDescription; return false }
+        do {
+            account = try await api.signIn(email: email, password: password)
+            downloads.open(for: account?.id); await reload(); return true
+        } catch { self.error = error.localizedDescription; return false }
+    }
+    private func showOffline() {
+        offlineMode = true; catalog = Catalog(titles: downloads.items.map(\.title))
+        if let owner = account?.id { history = WatchQueue.merged([], owner: owner) }
     }
     func reload() async {
         error = nil
-        do { catalog = try await api.catalog(); likes = try await api.likes() }
-        catch { self.error = error.localizedDescription }
+        guard let owner = account?.id else { return }
+        downloads.open(for: owner)
+        do {
+            let next = try await api.catalog()
+            let saved = try await api.likes()
+            guard account?.id == owner else { return }
+            catalog = next; likes = saved; offlineMode = false
+            await WatchQueue.flush(api: api, owner: owner)
+            await refreshHistory()
+            if let values = try? await api.viewerReminders(), account?.id == owner { reminders = values }
+            if let values = try? await api.viewerNotificationPreferences(), account?.id == owner {
+                notificationPreferences = values
+                UserDefaults.standard.set(values["downloads"] ?? true, forKey: "oaflix.downloadNotifications.\(owner)")
+            }
+            await scheduleReminders()
+        } catch let failure as URLError {
+            guard account?.id == owner else { return }
+            if [.notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed].contains(failure.code), !downloads.items.isEmpty { showOffline() }
+            else { error = failure.localizedDescription }
+        } catch { self.error = error.localizedDescription }
+    }
+    func refreshHistory() async {
+        guard let owner = account?.id else { return }
+        if !offlineMode { await WatchQueue.flush(api: api, owner: owner) }
+        let remote = offlineMode ? history : ((try? await api.viewerHistory()) ?? history)
+        guard account?.id == owner else { return }
+        history = WatchQueue.merged(remote, owner: owner)
     }
     func toggle(_ id: String) async {
+        guard !offlineMode else { return }
         do {
             let enabled = !likes.contains(id)
             try await api.setLike(id, enabled)
             if enabled { likes.insert(id) } else { likes.remove(id) }
         } catch { self.error = error.localizedDescription }
     }
-    func signOut() async { await api.signOut(); account = nil; catalog = Catalog(); likes = []; error = nil }
+    func toggleReminder(_ title: Title) async {
+        guard !offlineMode, let owner = account?.id else { return }
+        let enabled = !reminders.contains(title.id)
+        do {
+            try await api.setViewerReminder(title.id, enabled: enabled)
+            guard owner == account?.id else { return }
+            if enabled {
+                reminders.insert(title.id)
+                if notificationPreferences["new_releases"] ?? true, await ViewerAlerts.authorize() {
+                    await ViewerAlerts.schedule(title, owner: owner)
+                }
+            } else {
+                reminders.remove(title.id); ViewerAlerts.cancel(title.id, owner: owner)
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+    func scheduleReminders() async {
+        guard let owner = account?.id else { return }
+        for title in catalog.titles where reminders.contains(title.id) {
+            if notificationPreferences["new_releases"] ?? true { await ViewerAlerts.schedule(title, owner: owner) }
+            else { ViewerAlerts.cancel(title.id, owner: owner) }
+        }
+    }
+    func changeNotification(_ category: String, enabled: Bool) async {
+        guard let owner = account?.id else { return }
+        do {
+            try await api.setViewerNotificationPreference(category, enabled: enabled)
+            guard owner == account?.id else { return }
+            notificationPreferences[category] = enabled
+            if category == "downloads" { UserDefaults.standard.set(enabled, forKey: "oaflix.downloadNotifications.\(owner)") }
+            if enabled { _ = await ViewerAlerts.authorize() }
+            if category == "new_releases" { await scheduleReminders() }
+        } catch { self.error = error.localizedDescription }
+    }
+    func signOut() async {
+        if let owner = account?.id { await ViewerAlerts.clear(owner: owner) }
+        downloads.open(for: nil); await api.signOut()
+        account = nil; catalog = Catalog(); likes = []; error = nil; offlineMode = false
+        history = []; reminders = []; notificationPreferences = [:]
+    }
 }
 @main struct OAFLIXApp: App {
     @UIApplicationDelegateAdaptor(ViewerAppDelegate.self) private var appDelegate
@@ -94,6 +178,7 @@ struct MainTabs: View {
     @ObservedObject var store: ViewerStore
     @State private var selected = "Home"
     @State private var query = ""
+    @Environment(\.scenePhase) private var scenePhase
     var body: some View {
         TabView(selection: $selected) {
             NavigationStack {
@@ -122,6 +207,7 @@ struct MainTabs: View {
             NavigationStack { ViewerProfileView(store: store) }
                 .tabItem { Label("Profile", systemImage: "person.crop.circle") }.tag("Profile")
         }
+        .onChange(of: scenePhase) { phase in if phase == .active { Task { await store.reload() } } }
         .alert("OAFLIX", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
             Button("Retry") { Task { await store.reload() } }
             Button("Dismiss", role: .cancel) { store.error = nil }
@@ -200,6 +286,12 @@ struct HomeView: View {
                         }.clipped().foregroundStyle(.white)
                     }.buttonStyle(.plain)
                 }
+                if store.offlineMode {
+                    NavigationLink { DownloadsView(store: store, library: store.downloads) } label: {
+                        Label("Offline mode — My Downloads", systemImage: "arrow.down.circle").padding().frame(maxWidth: .infinity).background(panel)
+                    }
+                }
+                continueWatching
                 rail("Coming Soon", store.catalog.titles.filter { ["movie", "series"].contains($0.kind) && !store.catalog.available($0) })
                 rail("OAFLIX Shorts", store.catalog.titles.filter { $0.kind == "short_clip" && store.catalog.available($0) })
                 rail("OAFLIX Animation", store.catalog.titles.filter { $0.kind == "animation" && store.catalog.available($0) })
@@ -210,6 +302,25 @@ struct HomeView: View {
                 if store.catalog.titles.isEmpty { Text("Your catalog will appear here. Pull down to refresh.").foregroundStyle(.secondary).padding() }
             }.padding(.vertical)
         }.background(ink).refreshable { await store.reload() }
+    }
+    @ViewBuilder var continueWatching: some View {
+        let entries = store.history.filter { $0.progress > 0 && $0.progress < 0.98 }
+        let titles = entries.compactMap { entry in store.catalog.titles.first { $0.id == entry.id && (store.catalog.available($0) || store.downloads.ready($0.id) != nil) } }
+        if !titles.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Continue Watching").font(.headline).padding(.horizontal)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(titles.prefix(12)) { title in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Tile(title: title, store: store)
+                                ProgressView(value: entries.first(where: { $0.id == title.id })?.progress ?? 0).tint(accent)
+                            }.frame(width: 112)
+                        }
+                    }.padding(.horizontal)
+                }
+            }
+        }
     }
     @ViewBuilder func rail(_ name: String, _ titles: [Title]) -> some View {
         if !titles.isEmpty {
@@ -231,29 +342,61 @@ struct DetailView: View {
     @ObservedObject var store: ViewerStore
     let title: Title
     @State private var playing: Title?
+    @State private var trailer = false
+    @State private var season = 1
+    var children: [Title] { store.catalog.children(title) }
+    var seasons: [Int] { Array(Set(children.filter { $0.kind == "episode" }.map { $0.season_number ?? 1 })).sorted() }
+    var episodes: [Title] { children.filter { $0.kind != "episode" || ($0.season_number ?? 1) == season } }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Poster(url: store.catalog.image(title, wide: true), wide: true)
                 Text(title.displayName).font(.largeTitle.bold())
-                Text(([title.content_rating].compactMap { $0 } + (title.genres ?? [])).joined(separator: " · ")).foregroundStyle(.secondary)
-                if title.kind != "series", let _ = title.featurePath, store.catalog.available(title) {
-                    Button { playing = title } label: { Label("Play / Resume", systemImage: "play.fill").fontWeight(.bold).frame(maxWidth: .infinity).padding().background(accent, in: RoundedRectangle(cornerRadius: 10)).foregroundStyle(.white) }
+                Text(([title.content_rating].compactMap { $0 } + (title.genres ?? []) + (title.runtime_minutes.map { ["\($0) min"] } ?? [])).joined(separator: " · ")).foregroundStyle(.secondary)
+                if let date = title.releaseDate { Text("Release: \(date.formatted(date: .abbreviated, time: .omitted))").font(.caption).foregroundStyle(.secondary) }
+                if let warnings = title.content_warnings, !warnings.isEmpty {
+                    Text("Content warnings: \(warnings.joined(separator: ", "))").font(.caption).foregroundStyle(.secondary)
                 }
-                Button { Task { await store.toggle(title.id) } } label: { Label(store.likes.contains(title.id) ? "In My List" : "My List", systemImage: store.likes.contains(title.id) ? "checkmark" : "plus").frame(maxWidth: .infinity).padding().background(panel, in: RoundedRectangle(cornerRadius: 10)) }
+                if title.kind != "series", title.featurePath != nil, store.catalog.available(title) || store.downloads.ready(title.id) != nil {
+                    Button { playing = title } label: { Label(store.history.contains(where: { $0.id == title.id && $0.progress > 0 }) ? "Resume" : "Play", systemImage: "play.fill").fontWeight(.bold).frame(maxWidth: .infinity).padding().background(accent, in: RoundedRectangle(cornerRadius: 10)).foregroundStyle(.white) }
+                    if !store.offlineMode { DownloadControl(library: store.downloads, title: title, api: store.api) }
+                }
+                if let path = title.trailer_path, !path.isEmpty, !store.offlineMode {
+                    Button { trailer = true } label: { Label("Watch trailer", systemImage: "play.rectangle").frame(maxWidth: .infinity).padding().background(panel, in: RoundedRectangle(cornerRadius: 10)) }
+                }
+                if !store.offlineMode {
+                    Button { Task { await store.toggle(title.id) } } label: { Label(store.likes.contains(title.id) ? "In My List" : "My List", systemImage: store.likes.contains(title.id) ? "checkmark" : "plus").frame(maxWidth: .infinity).padding().background(panel, in: RoundedRectangle(cornerRadius: 10)) }
+                }
                 Text(title.synopsis ?? "").font(.body)
-                if !store.catalog.available(title) { Text("Coming soon").foregroundStyle(accent) }
-                ForEach(store.catalog.children(title)) { episode in
-                    Button { playing = episode } label: {
-                        HStack {
-                            Poster(url: store.catalog.image(episode, wide: true), wide: true).frame(width: 125)
-                            VStack(alignment: .leading) { Text("S\(episode.season_number ?? 1) · E\(episode.episode_number ?? 1)").font(.caption); Text(episode.displayName).bold() }
-                            Spacer(); Image(systemName: "play.circle")
-                        }.padding(.vertical, 6)
-                    }.buttonStyle(.plain)
+                if !store.catalog.available(title) && store.downloads.ready(title.id) == nil {
+                    Text("Coming soon").foregroundStyle(accent)
+                    if !store.offlineMode {
+                        Button { Task { await store.toggleReminder(title) } } label: {
+                            Label(store.reminders.contains(title.id) ? "Reminder set" : "Remind me", systemImage: store.reminders.contains(title.id) ? "bell.fill" : "bell").frame(maxWidth: .infinity).padding().background(panel, in: RoundedRectangle(cornerRadius: 10))
+                        }
+                    }
+                }
+                if !children.isEmpty { Text(title.kind == "series" ? "Episodes" : "Parts").font(.headline) }
+                if seasons.count > 1 {
+                    Picker("Season", selection: $season) { ForEach(seasons, id: \.self) { Text("Season \($0)").tag($0) } }.pickerStyle(.menu)
+                }
+                ForEach(episodes) { episode in
+                    VStack(alignment: .leading) {
+                        Button { playing = episode } label: {
+                            HStack {
+                                Poster(url: store.catalog.image(episode, wide: true), wide: true).frame(width: 125)
+                                VStack(alignment: .leading) { Text(episode.playbackLabel).font(.caption); Text(episode.displayName).bold() }
+                                Spacer(); Image(systemName: "play.circle")
+                            }.padding(.vertical, 6)
+                        }.buttonStyle(.plain)
+                        if episode.featurePath != nil && !store.offlineMode { DownloadControl(library: store.downloads, title: episode, api: store.api) }
+                    }
                 }
             }.padding()
         }.background(ink).navigationBarTitleDisplayMode(.inline)
-            .fullScreenCover(item: $playing) { selected in PlayerScreen(store: store, title: selected) }
+            .onAppear { if let first = seasons.first { season = first } }
+            .fullScreenCover(item: $playing, onDismiss: { Task { await store.refreshHistory() } }) { selected in PlayerScreen(store: store, title: selected) }
+            .fullScreenCover(isPresented: $trailer) { PlayerScreen(store: store, title: title, trailerPath: title.trailer_path) }
+            .alert("Download", isPresented: Binding(get: { store.downloads.error != nil }, set: { if !$0 { store.downloads.error = nil } })) { Button("OK") { store.downloads.error = nil } } message: { Text(store.downloads.error ?? "") }
     }
 }

@@ -167,6 +167,7 @@ actor Backend {
         try accept(value)
         return value.user
     }
+    func cachedOfflineAccount() -> Account? { session?.user }
     func restore() async throws -> Account? {
         guard session != nil else { return nil }
         return try await valid().user
@@ -221,9 +222,9 @@ actor Backend {
     }
     func catalog() async throws -> Catalog {
         let token = try await valid().access_token
-        let fields = "id,title,synopsis,poster_url,poster_path,backdrop_url,backdrop_path,video_url,video_path,release_date,genres,content_type,is_featured,is_published,moderation_status,parent_content_id,season_number,episode_number,episode_title,intro_id,intro_start_seconds,intro_end_seconds,subtitle_tracks,audio_tracks,playback_sources,part_number,content_rating,content_warnings,runtime_minutes"
+        let fields = "id,title,synopsis,poster_url,poster_path,backdrop_url,backdrop_path,video_url,video_path,release_date,genres,content_type,is_featured,is_published,moderation_status,parent_content_id,season_number,episode_number,episode_title,intro_id,intro_start_seconds,intro_end_seconds,subtitle_tracks,audio_tracks,playback_sources,part_number,content_rating,content_warnings,runtime_minutes,trailer_path"
         let published: [Title] = try await request("/rest/v1/movies?select=\(fields)&is_published=eq.true&moderation_status=eq.approved&archived_at=is.null&order=created_at.desc", token: token)
-        let featured: [Title] = try await request("/rest/v1/movies?select=id,title,synopsis,poster_url,poster_path,backdrop_url,backdrop_path,release_date,genres,content_type,is_featured,is_published,moderation_status,content_rating,runtime_minutes&is_featured=eq.true&content_type=in.(movie,series)&archived_at=is.null&order=created_at.desc", token: token)
+        let featured: [Title] = try await request("/rest/v1/movies?select=id,title,synopsis,poster_url,poster_path,backdrop_url,backdrop_path,release_date,genres,content_type,is_featured,is_published,moderation_status,content_rating,runtime_minutes,trailer_path&is_featured=eq.true&content_type=in.(movie,series)&archived_at=is.null&order=created_at.desc", token: token)
         var seen = Set<String>()
         let titles = (published + featured).filter { seen.insert($0.id).inserted }
         let intros: [Intro] = try await request("/rest/v1/video_intros?select=id,intro_kind,storage_path,is_default&is_active=eq.true&order=created_at.desc", token: token)
@@ -444,5 +445,33 @@ extension Backend {
                                   "email": optional(form.email), "introduction": optional(form.introduction),
                                   "creator_type": form.kind, "portfolio_url": optional(form.portfolio)]
         _ = try await raw("/rest/v1/creator_applications", method: "POST", token: auth.access_token, body: body, prefer: "return=minimal")
+    }
+}
+
+extension Backend {
+    struct ReminderRow: Decodable { let movie_id: String }
+    struct PreferenceRow: Decodable { let category: String; let enabled: Bool }
+    func viewerReminders() async throws -> Set<String> {
+        let auth = try await valid()
+        let rows: [ReminderRow] = try await request("/rest/v1/movie_reminders?select=movie_id&user_id=eq.\(auth.user.id)", token: auth.access_token)
+        return Set(rows.map(\.movie_id))
+    }
+    func setViewerReminder(_ id: String, enabled: Bool) async throws {
+        let auth = try await valid()
+        if enabled {
+            _ = try await raw("/rest/v1/movie_reminders?on_conflict=user_id,movie_id", method: "POST", token: auth.access_token, body: ["user_id":auth.user.id,"movie_id":id], prefer: "resolution=ignore-duplicates,return=minimal")
+        } else {
+            _ = try await raw("/rest/v1/movie_reminders?user_id=eq.\(auth.user.id)&movie_id=eq.\(id)", method: "DELETE", token: auth.access_token)
+        }
+    }
+    func viewerNotificationPreferences() async throws -> [String: Bool] {
+        let auth = try await valid()
+        let rows: [PreferenceRow] = try await request("/rest/v1/push_notification_preferences?select=category,enabled&user_id=eq.\(auth.user.id)&app_id=eq.viewer", token: auth.access_token)
+        return rows.reduce(into: [:]) { $0[$1.category] = $1.enabled }
+    }
+    func setViewerNotificationPreference(_ category: String, enabled: Bool) async throws {
+        guard ["new_releases","account","downloads"].contains(category) else { return }
+        let auth = try await valid()
+        _ = try await raw("/rest/v1/push_notification_preferences?on_conflict=user_id,app_id,category", method: "POST", token: auth.access_token, body: ["user_id":auth.user.id,"app_id":"viewer","category":category,"enabled":enabled], prefer: "resolution=merge-duplicates,return=minimal")
     }
 }

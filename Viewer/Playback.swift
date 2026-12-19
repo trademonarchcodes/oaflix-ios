@@ -49,10 +49,23 @@ import UIKit
     private let catalog: Catalog
     private let bookmarkKey: String
     private let accountID: String
-    init(api: Backend, title: Title, catalog: Catalog, accountID: String) {
+    private let localDownload: OfflineTitle?
+    private let localDirectory: URL?
+    private let offlineOnly: Bool
+    private let trailerPath: String?
+    var isLocal: Bool { localDownload != nil }
+    var isPreview: Bool { trailerPath != nil }
+    var downloadedSubtitles: [SubtitleTrack] {
+        if isPreview { return [] }
+        if let record = localDownload { return (title.subtitle_tracks ?? []).filter { record.captions[$0.path] != nil } }
+        return title.subtitle_tracks ?? []
+    }
+    init(api: Backend, title: Title, catalog: Catalog, accountID: String,
+         localDownload: OfflineTitle? = nil, localDirectory: URL? = nil, offlineOnly: Bool = false, trailerPath: String? = nil) {
         self.api = api; self.title = title; self.catalog = catalog; self.accountID = accountID
+        self.localDownload = localDownload; self.localDirectory = localDirectory; self.offlineOnly = offlineOnly; self.trailerPath = trailerPath
         self.bookmarkKey = "oaflix.resume.\(accountID).\(title.id)"
-        self.selectedSubtitle = PlaybackSubtitlePolicy.automatic(title.subtitle_tracks ?? [], languages: Locale.preferredLanguages)
+        self.selectedSubtitle = PlaybackSubtitlePolicy.automatic(downloadedSubtitles, languages: Locale.preferredLanguages)
         player.actionAtItemEnd = .pause
         player.automaticallyWaitsToMinimizeStalling = true
     }
@@ -61,31 +74,40 @@ import UIKit
         let token = generation
         preparing = true; failure = nil; sourceError = nil; ended = false; buffering = true; canSkipIntro = false
         do {
-            guard catalog.available(title), let feature = title.source(quality: quality, audio: selectedAudio) else { throw BackendError.media }
             var paths: [(Segment.Kind, String)] = []
-            if let brand = catalog.intros.first(where: { $0.intro_kind == "brand" && $0.is_default == true }) { paths.append((.brand, brand.storage_path)) }
-            if let creator = catalog.intros.first(where: { $0.id == title.intro_id && $0.intro_kind != "brand" }) { paths.append((.creator, creator.storage_path)) }
-            paths.append((.feature, feature))
+            if let trailerPath { paths.append((.feature, trailerPath)) }
+            else if let record = localDownload, let directory = localDirectory {
+                guard record.valid(for: accountID) else { throw BackendError.media }
+                paths.append((.feature, directory.appendingPathComponent(record.feature).absoluteString))
+            } else {
+                guard !offlineOnly, catalog.available(title), let feature = title.source(quality: quality, audio: selectedAudio) else { throw BackendError.media }
+                if let brand = catalog.intros.first(where: { $0.intro_kind == "brand" && $0.is_default == true }) { paths.append((.brand, brand.storage_path)) }
+                if let creator = catalog.intros.first(where: { $0.id == title.intro_id && $0.intro_kind != "brand" }) { paths.append((.creator, creator.storage_path)) }
+                paths.append((.feature, feature))
+            }
             var assets: [(Segment, AVURLAsset)] = []
             for (kind, path) in paths {
-                let asset = AVURLAsset(url: try await api.media(path))
+                let url: URL
+                if isLocal, let file = URL(string: path), file.isFileURL { url = file }
+                else { url = try await api.media(path) }
+                let asset = AVURLAsset(url: url)
                 let duration = (try await asset.load(.duration)).seconds
                 guard duration.isFinite, duration > 0 else { throw BackendError.media }
                 assets.append((Segment(kind: kind, duration: duration), asset))
             }
             guard active, token == generation else { return }
             entries = assets
-            featureSourcePath = feature
+            featureSourcePath = paths.last?.1
             length = PlaybackTimeline.total(assets.map { $0.0 }) ?? 0
-            let local = UserDefaults.standard.data(forKey: bookmarkKey).flatMap { try? JSONDecoder().decode(Cursor.self, from: $0) }
-            let remote = local == nil ? (try? await api.watchPosition(title.id)) : nil
+            let local = isPreview ? nil : UserDefaults.standard.data(forKey: bookmarkKey).flatMap { try? JSONDecoder().decode(Cursor.self, from: $0) }
+            let remote = local == nil && !isLocal && !isPreview ? (try? await api.watchPosition(title.id)) : nil
             guard active, token == generation else { return }
             let cursor = local ?? remote.map { Cursor(kind: .feature, seconds: $0) } ?? Cursor(kind: assets[0].0.kind, seconds: 0)
             let startIndex = entries.firstIndex(where: { $0.0.kind == cursor.kind }) ?? 0
             installObservers()
             preparing = false
             load(index: startIndex, time: cursor.kind == entries[startIndex].0.kind ? cursor.seconds : 0, autoplay: true)
-            if !recordedView {
+            if !recordedView && !isPreview && !isLocal {
                 recordedView = true
                 let api = api, id = title.id, owner = accountID
                 Task { try? await api.recordViewerView(id, accountID: owner) }
@@ -102,9 +124,17 @@ import UIKit
         selectedSubtitle = track; subtitleAutomatic = automatic; cues = []; subtitle = ""; subtitleError = nil
         guard let track else { return }
         do {
-            let url = try await api.media(track.path)
-            let (data, response) = try await URLSession.shared.data(from: url)
-            guard (response as? HTTPURLResponse)?.statusCode == 200, let captionText = String(data: data, encoding: .utf8) else { throw BackendError.media }
+            let data: Data
+            if let record = localDownload, let directory = localDirectory, let name = record.captions[track.path] {
+                data = try Data(contentsOf: directory.appendingPathComponent(name))
+            } else {
+                guard !isLocal && !isPreview else { throw BackendError.media }
+                let url = try await api.media(track.path)
+                let (body, response) = try await URLSession.shared.data(from: url)
+                guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw BackendError.media }
+                data = body
+            }
+            guard let captionText = String(data: data, encoding: .utf8) else { throw BackendError.media }
             guard active, request == subtitleRequest else { return }
             cues = Cue.parse(captionText)
             if cues.isEmpty { subtitleError = "No readable subtitle cues in this track." }
@@ -127,7 +157,7 @@ import UIKit
     func setQuality(_ value: PlayerQuality) async { await switchSource(quality: value, audio: selectedAudio) }
     func setAudio(_ value: AudioTrack?) async { await switchSource(quality: quality, audio: value) }
     private func switchSource(quality newQuality: PlayerQuality, audio: AudioTrack?) async {
-        guard active, !preparing, !changingSource, let featureIndex = entries.firstIndex(where: { $0.0.kind == .feature }),
+        guard !isLocal, !isPreview, active, !preparing, !changingSource, let featureIndex = entries.firstIndex(where: { $0.0.kind == .feature }),
               let path = title.source(quality: newQuality, audio: audio) else { return }
         sourceRequest += 1
         let request = sourceRequest
@@ -165,7 +195,7 @@ import UIKit
         }
     }
     func skipIntro() {
-        guard entries.indices.contains(index), !seeking else { return }
+        guard !isPreview, entries.indices.contains(index), !seeking else { return }
         let segment = entries[index].0
         guard let target = PlaybackTimeline.skipTarget(kind: segment.kind, duration: segment.duration,
                     position: player.currentTime().seconds, introStart: title.intro_start_seconds, introEnd: title.intro_end_seconds),
@@ -208,7 +238,7 @@ import UIKit
             Task { @MainActor in
                 guard let self, let item, self.active, self.player.currentItem === item else { return }
                 if self.index + 1 < self.entries.count { self.load(index: self.index + 1, time: 0, autoplay: self.playing && !self.captured) }
-                else { self.ended = true; self.playing = false; self.buffering = false; self.canSkipIntro = false; self.position = self.length; self.subtitle = ""; self.nextHint = nil; UserDefaults.standard.removeObject(forKey: self.bookmarkKey); self.queueSave(position: 0, duration: self.entries[self.index].0.duration, completed: true) }
+                else { self.ended = true; self.playing = false; self.buffering = false; self.canSkipIntro = false; self.position = self.length; self.subtitle = ""; self.nextHint = nil; if !self.isPreview { UserDefaults.standard.removeObject(forKey: self.bookmarkKey); self.queueSave(position: 0, duration: self.entries[self.index].0.duration, completed: true) } }
             }
         }
         failToken = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self, weak item] _ in
@@ -274,14 +304,21 @@ import UIKit
         checkpoint(force: false)
     }
     private func queueSave(position: Double, duration: Double, completed: Bool = false) {
+        guard !isPreview else { return }
         let previous = latestSave; let api = api; let id = title.id; let accountID = accountID
+        let pending = PendingWatch(id: id, position: position, duration: duration, completed: completed, date: Date())
+        WatchQueue.put(pending, owner: accountID)
+        if isLocal { return }
         latestSave = Task {
             await previous?.value
-            try? await api.saveFeature(id, accountID: accountID, position: position, duration: duration, completed: completed)
+            do {
+                try await api.saveFeature(id, accountID: accountID, position: position, duration: duration, completed: completed)
+                WatchQueue.remove(pending, owner: accountID)
+            } catch { /* Keep the checkpoint queued until the next successful reload. */ }
         }
     }
     private func checkpoint(force: Bool) {
-        guard !seeking, !ended, entries.indices.contains(index) else { return }
+        guard !isPreview, !seeking, !ended, entries.indices.contains(index) else { return }
         let time = player.currentTime().seconds
         guard time.isFinite, time >= 0 else { return }
         let segment = entries[index].0

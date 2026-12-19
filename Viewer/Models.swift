@@ -10,6 +10,7 @@ struct Title: Codable, Identifiable, Hashable {
     var backdrop_path: String?
     var video_url: String?
     var video_path: String?
+    var trailer_path: String?
     var release_date: String?
     var genres: [String]?
     var content_type: String?
@@ -34,16 +35,20 @@ struct Title: Codable, Identifiable, Hashable {
     var approved: Bool { is_published == true && moderation_status == "approved" }
     var released: Bool {
         guard let value = release_date, !value.isEmpty else { return true }
+        return releaseDate.map { $0 <= Date() } ?? false
+    }
+    var releaseDate: Date? {
+        guard let value = release_date, !value.isEmpty else { return nil }
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = iso.date(from: value) { return date <= Date() }
+        if let date = iso.date(from: value) { return date }
         iso.formatOptions = [.withInternetDateTime]
-        if let date = iso.date(from: value) { return date <= Date() }
+        if let date = iso.date(from: value) { return date }
         let day = DateFormatter()
         day.locale = Locale(identifier: "en_US_POSIX")
         day.timeZone = TimeZone(secondsFromGMT: 0)
         day.dateFormat = "yyyy-MM-dd"
-        return day.date(from: value).map { $0 <= Date() } ?? false
+        return day.date(from: value)
     }
     var displayName: String { episode_title ?? title }
     var featurePath: String? {
@@ -134,7 +139,7 @@ struct Catalog {
     }
     func children(_ title: Title) -> [Title] {
         titles.filter { $0.parent_content_id == title.id && available($0) }.sorted {
-            ($0.season_number ?? 0, $0.episode_number ?? 0) < ($1.season_number ?? 0, $1.episode_number ?? 0)
+            ($0.season_number ?? 0, $0.episode_number ?? 0, $0.part_number ?? 0) < ($1.season_number ?? 0, $1.episode_number ?? 0, $1.part_number ?? 0)
         }
     }
     func nextEpisode(after title: Title) -> Title? {

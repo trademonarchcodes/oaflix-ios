@@ -84,8 +84,10 @@ private struct ViewerAvatar: View {
                         Spacer()
                     }.padding(12).background(panel, in: RoundedRectangle(cornerRadius: 12))
                 }.padding(.top, 8)
-                NavigationLink { ViewerSettingsView() } label: { profileRow("App Settings", "Playback and preferences", "gearshape") }.buttonStyle(.plain)
+                NavigationLink { ViewerSettingsView(store: store) } label: { profileRow("App Settings", "Playback and preferences", "gearshape") }.buttonStyle(.plain)
                 NavigationLink { ViewerAccountView(store: store, initial: profile) } label: { profileRow("Account & Security", "Manage your OAFLIX account", "person.badge.shield.checkmark") }.buttonStyle(.plain)
+                NavigationLink { DownloadsView(store: store, library: store.downloads) } label: { profileRow("Downloads", "Watch saved movies and episodes offline", "arrow.down.circle") }.buttonStyle(.plain)
+                NavigationLink { ViewerAlertsView(store: store) } label: { profileRow("Notifications", "Release reminders and notification preferences", "bell") }.buttonStyle(.plain)
                 NavigationLink { ViewerHistoryView(store: store) } label: { profileRow("Watch History", "Recently watched titles and resume", "clock.arrow.circlepath") }.buttonStyle(.plain)
                 NavigationLink { ViewerHelpView() } label: { profileRow("Help & Support", "Email, WhatsApp, X and app guide", "questionmark.circle") }.buttonStyle(.plain)
                 NavigationLink { ViewerFeedbackView(api: store.api) } label: { profileRow("Send Feedback", "Suggestions and reports", "envelope") }.buttonStyle(.plain)
@@ -209,6 +211,9 @@ private var appBuild: String {
 }
 
 private struct ViewerSettingsView: View {
+    @ObservedObject var store: ViewerStore
+    @AppStorage("oaflix.downloadWifiOnly") private var wifiOnly = true
+    @AppStorage("oaflix.downloadQuality") private var downloadQuality = PlayerQuality.standard.rawValue
     @AppStorage("oaflix.playerQuality") private var quality = PlayerQuality.auto.rawValue
     @AppStorage("oaflix.autonext") private var autoNext = true
     var body: some View {
@@ -224,9 +229,15 @@ private struct ViewerSettingsView: View {
                     Label("iOS app permissions", systemImage: "gear")
                 }
             }
-            Section {
-                Text("Offline downloads and remote notifications are planned for a later iOS build.")
-                    .foregroundStyle(.secondary).font(.caption)
+            Section("Downloads") {
+                Toggle("Wi-Fi only", isOn: $wifiOnly)
+                Picker("Download quality", selection: $downloadQuality) {
+                    ForEach(PlayerQuality.allCases) { value in Text(value.rawValue).tag(value.rawValue) }
+                }
+                NavigationLink { DownloadsView(store: store, library: store.downloads) } label: { Text("Manage downloads") }
+            }
+            Section("Notifications") {
+                NavigationLink { ViewerAlertsView(store: store) } label: { Text("Notification preferences") }
             }
         }.navigationTitle("App Settings")
     }
