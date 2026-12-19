@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="1024" height="1024">
+<rect width="108" height="108" fill="#080808"/>
+<path d="M54,7 C79.96,7 101,28.04 101,54 C101,79.96 79.96,101 54,101 C28.04,101 7,79.96 7,54 C7,28.04 28.04,7 54,7 Z M54,29 C40.19,29 29,40.19 29,54 C29,67.81 40.19,79 54,79 C67.81,79 79,67.81 79,54 C79,40.19 67.81,29 54,29 Z" fill="#A90012" fill-opacity="1.0" fill-rule="evenodd" stroke="none" stroke-opacity="0" stroke-width="0" stroke-linecap="butt" stroke-linejoin="miter"/>
+<path d="M54,9 C78.85,9 99,29.15 99,54 C99,78.85 78.85,99 54,99 C29.15,99 9,78.85 9,54 C9,29.15 29.15,9 54,9 Z M54,27 C39.09,27 27,39.09 27,54 C27,68.91 39.09,81 54,81 C68.91,81 81,68.91 81,54 C81,39.09 68.91,27 54,27 Z" fill="#F20A18" fill-opacity="1.0" fill-rule="evenodd" stroke="none" stroke-opacity="0" stroke-width="0" stroke-linecap="butt" stroke-linejoin="miter"/>
+<path d="M22,39 C27,24 40,16 54,16" fill="none" fill-opacity="0" fill-rule="nonzero" stroke="#FFA0A8" stroke-opacity="0.88" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="miter"/>
+<path d="M18,51 C18,45 19,41 21,37" fill="none" fill-opacity="0" fill-rule="nonzero" stroke="#FF5B68" stroke-opacity="0.72" stroke-width="2" stroke-linecap="round" stroke-linejoin="miter"/>
+<path d="M87,68 C82,83 69,92 54,92" fill="none" fill-opacity="0" fill-rule="nonzero" stroke="#78000D" stroke-opacity="0.82" stroke-width="4" stroke-linecap="round" stroke-linejoin="miter"/>
+</svg>
