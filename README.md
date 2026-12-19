@@ -14,7 +14,7 @@ Native iPhone and iPad development repository for Devlyon's OAFLIX platform, usi
 
 ## Build and simulator
 
-Requires a Mac with Xcode 16+ and XcodeGen. Run `brew install xcodegen` and `bash scripts/generate-project.sh`. Open `OAFLIX.xcodeproj` and run scheme `OAFLIXViewer` in an iPhone simulator. GitHub Actions builds and tests, and packages an unsigned simulator .app as a zip. It is not an Android APK and cannot be installed on Android. A compatible hosted simulator can use the zip for browser testing; hosting needs its own account/setup.
+Requires a Mac with Xcode 16+ and XcodeGen. Run `brew install xcodegen` and `bash scripts/generate-project.sh`. Open `OAFLIX.xcodeproj` and run scheme `OAFLIX` in an iPhone simulator. GitHub Actions builds and tests, and packages an unsigned simulator .app as a zip. It is not an Android APK and cannot be installed on Android. A compatible hosted simulator can use the zip for browser testing; hosting needs its own account/setup.
 
 ## Parity work remaining
 

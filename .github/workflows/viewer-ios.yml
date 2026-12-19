@@ -22,7 +22,7 @@ jobs:
           if [[ -z "$SIM" ]]; then
             SIM=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for ds in reversed(list(json.load(sys.stdin)["devices"].values())) for d in ds if d.get("isAvailable") and "iPhone" in d["name"]))')
           fi
-          xcodebuild -project OAFLIX.xcodeproj -scheme OAFLIXViewer -configuration Debug -destination "platform=iOS Simulator,id=$SIM" -derivedDataPath build CODE_SIGNING_ALLOWED=NO test
+          xcodebuild -project OAFLIX.xcodeproj -scheme OAFLIX -configuration Debug -destination "platform=iOS Simulator,id=$SIM" -derivedDataPath build CODE_SIGNING_ALLOWED=NO test
       - name: Package simulator app
         run: |
           ditto -c -k --sequesterRsrc --keepParent build/Build/Products/Debug-iphonesimulator/OAFLIX.app OAFLIX-Viewer-Simulator.zip
