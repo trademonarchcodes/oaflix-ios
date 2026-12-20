@@ -210,6 +210,10 @@ struct MainTabs: View {
     }
     @Environment(\.scenePhase) private var scenePhase
     var body: some View {
+        FirstRunGate(account: store.account?.id ?? "offline", role: "viewer", guide: guide,
+                     enabled: !store.offlineMode, onFinish: {
+                         selected = "Home"; query = ""; homeEpoch += 1; discoverEpoch += 1; profileEpoch += 1
+                     }) {
         TabView(selection: $selected) {
             NavigationStack {
                 HomeView(store: store)
@@ -267,6 +271,7 @@ struct MainTabs: View {
             Button("Retry") { Task { await store.reload() } }
             Button("Dismiss", role: .cancel) { store.error = nil }
         } message: { Text(store.error ?? "") }
+        }
     }
 }
 struct Poster: View {
