@@ -42,6 +42,7 @@ private struct ViewerAvatar: View {
 }
 
 @MainActor struct ViewerProfileView: View {
+    @EnvironmentObject private var guide:WalkthroughCoordinator
     @ObservedObject var store: ViewerStore
     @State private var profile: ViewerProfile?
     @State private var loading = false
@@ -86,7 +87,7 @@ private struct ViewerAvatar: View {
                 }.padding(.top, 8)
                 NavigationLink { ViewerSettingsView(store: store) } label: { profileRow("App Settings", "Playback and preferences", "gearshape") }.buttonStyle(.plain)
                 NavigationLink { ViewerAccountView(store: store, initial: profile) } label: { profileRow("Account & Security", "Manage your OAFLIX account", "person.badge.shield.checkmark") }.buttonStyle(.plain)
-                NavigationLink { DownloadsView(store: store, library: store.downloads) } label: { profileRow("Downloads", "Watch saved movies and episodes offline", "arrow.down.circle") }.buttonStyle(.plain)
+                NavigationLink { DownloadsView(store: store, library: store.downloads) } label: { profileRow("Downloads", "Watch saved movies and episodes offline", "arrow.down.circle") }.buttonStyle(.plain).viewerSpotlight("viewer.downloads-reminders",when:!guide.progress.hasEvidence("downloads-opened"),title:"Downloads",instruction:"Open your offline downloads library.")
                 NavigationLink { ViewerAlertsView(store: store) } label: { profileRow("Notifications", "Release reminders and notification preferences", "bell") }.buttonStyle(.plain)
                 NavigationLink { ViewerHistoryView(store: store) } label: { profileRow("Watch History", "Recently watched titles and resume", "clock.arrow.circlepath") }.buttonStyle(.plain)
                 NavigationLink { ViewerHelpView() } label: { profileRow("Help & Support", "Email, WhatsApp, X and app guide", "questionmark.circle") }.buttonStyle(.plain)
@@ -392,6 +393,7 @@ private struct ViewerSettingsView: View {
 }
 
 private struct ViewerHelpView: View {
+    @EnvironmentObject private var guide:WalkthroughCoordinator
     var body: some View {
         List {
             Section {
@@ -405,6 +407,7 @@ private struct ViewerHelpView: View {
                 Link(destination: viewerWebsite) { Label("OAFLIX website", systemImage: "globe") }
             }
             Section("Help Centre") {
+                Button("Replay interactive walkthrough"){guide.replay()}
                 NavigationLink {
                     FeatureHelpCentre(topics: [
                         ("Discover", "Use Discover to search titles or genres. Tap a poster to see details."),

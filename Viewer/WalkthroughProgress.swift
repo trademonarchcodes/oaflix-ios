@@ -28,6 +28,7 @@ struct WalkthroughProgress {
     var current: WalkthroughStep? {
         steps.first { !snapshot.completed.contains($0.id) && !(skippable && snapshot.skipped.contains($0.id)) }
     }
+    func hasEvidence(_ action: String) -> Bool { evidence.contains(action) }
     var canContinue: Bool { current.map { $0.required.isSubset(of: evidence) } ?? false }
     @discardableResult mutating func record(stepID: String, successfulAction: String) -> Bool {
         guard let step = current, step.id == stepID, step.required.contains(successfulAction) else { return false }

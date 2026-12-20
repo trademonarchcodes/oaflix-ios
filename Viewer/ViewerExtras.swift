@@ -104,6 +104,7 @@ struct DownloadControl: View {
 }
 
 struct DownloadsView: View {
+    @EnvironmentObject private var guide:WalkthroughCoordinator
     @ObservedObject var store: ViewerStore
     @ObservedObject var library: OfflineLibrary
     @State private var playing: Title?
@@ -149,7 +150,7 @@ struct DownloadsView: View {
         }.navigationTitle("Downloads")
             .confirmationDialog("Delete all saved videos from this device?", isPresented: $clearing) { Button("Delete all", role: .destructive) { library.clear() } }
             .fullScreenCover(item: $playing, onDismiss: { Task { await store.refreshHistory() } }) { PlayerScreen(store: store, title: $0, offlineOnly: true) }
-            .onAppear { library.open(for: store.account?.id) }
+            .onAppear { library.open(for: store.account?.id);guide.record("downloads-opened",step:"viewer.downloads-reminders") }
             .alert("Downloads", isPresented: Binding(get: { library.error != nil }, set: { if !$0 { library.error = nil } })) { Button("OK") { library.error = nil } } message: { Text(library.error ?? "") }
     }
 }

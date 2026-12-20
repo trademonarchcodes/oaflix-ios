@@ -58,6 +58,7 @@ private enum PlayerMenu: String, Identifiable {
 
 @MainActor struct EpisodePlayerScreen: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var guide:WalkthroughCoordinator
     @Environment(\.scenePhase) private var phase
     @ObservedObject var store: ViewerStore
     let title: Title
@@ -117,10 +118,13 @@ private enum PlayerMenu: String, Identifiable {
                         roundControl("gobackward.5", name: "Back 5 seconds", large: false) { seekBy(-5) }
                         roundControl(playback.ended ? "arrow.counterclockwise" : (playback.playing ? "pause.fill" : "play.fill"),
                                      name: playback.ended ? "Replay" : (playback.playing ? "Pause" : "Play"), large: true) {
+                            let wasPlaying=playback.walkthroughFeaturePlaying
                             playback.toggle(); showControls()
+                            if wasPlaying && !playback.playing {guide.record("paused",step:"viewer.playback")}
                         }
                         roundControl("goforward.5", name: "Forward 5 seconds", large: false) { seekBy(5) }
-                    }
+                    }.viewerSpotlight("viewer.playback",title:"Player controls",instruction:"Let the movie play, tap Pause, then tap the forward or back control to seek.")
+                        .viewerSpotlight("viewer.continue-watching",when:guide.complete,title:"Resume playback",instruction:"The movie resumed successfully.")
                 }
 
                 if !feedback.isEmpty && !locked && !playback.captured {
@@ -183,7 +187,7 @@ private enum PlayerMenu: String, Identifiable {
         .background(Color.black.ignoresSafeArea())
         .task { await playback.prepare() }
         .task(id: hideKey) {
-            guard visible, ready, playback.playing, !playback.buffering, scrub == nil, menu == nil else { return }
+            guard guide.current?.id != "viewer.playback", guide.current?.id != "viewer.continue-watching", visible, ready, playback.playing, !playback.buffering, scrub == nil, menu == nil else { return }
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             guard !Task.isCancelled else { return }
             controlsVisible = false
@@ -192,6 +196,20 @@ private enum PlayerMenu: String, Identifiable {
             guard !feedback.isEmpty else { return }
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             if !Task.isCancelled { feedback = "" }
+        }
+        .onChange(of:playback.walkthroughFeaturePlaying) { active in
+            if active {
+                guide.record("playing",step:"viewer.playback")
+                if store.history.contains(where:{$0.id==title.id && $0.progress>0 && $0.progress<0.98}) {
+                    guide.record("resume-playing",step:"viewer.continue-watching")
+                }
+            }
+        }
+        .onChange(of:playback.walkthroughUserSeekRevision){_ in
+            if !playback.isPreview {guide.record("seek-completed",step:"viewer.playback")}
+        }
+        .onChange(of:guide.current?.id){id in
+            if id=="viewer.continue-watching" || id=="viewer.downloads-reminders" {dismiss()}
         }
         .onDisappear { playback.stop() }
         .onChange(of: phase) { newPhase in if newPhase != .active { playback.pause() } }

@@ -9,6 +9,8 @@ import UIKit
     @Published var position = 0.0
     @Published var length = 0.0
     @Published var playing = false
+    @Published private(set) var walkthroughFeaturePlaying=false
+    @Published private(set) var walkthroughUserSeekRevision=0
     @Published var ended = false
     @Published var captured = false
     @Published var subtitle = ""
@@ -225,7 +227,7 @@ import UIKit
             }
         }
     }
-    private func load(index: Int, time: Double, autoplay: Bool) {
+    private func load(index: Int, time: Double, autoplay: Bool, userSeek:Bool=false) {
         guard entries.indices.contains(index), active else { return }
         if let endToken { NotificationCenter.default.removeObserver(endToken) }
         if let failToken { NotificationCenter.default.removeObserver(failToken) }
@@ -247,12 +249,12 @@ import UIKit
         status = item.observe(\.status, options: [.new]) { [weak self, weak item] _, _ in
             Task { @MainActor in guard let self, let item, self.player.currentItem === item, item.status == .failed else { return }; self.pause(); self.failure = "Playback interrupted. Retry to resume." }
         }
-        seekItem(item, time: time, autoplay: autoplay)
+        seekItem(item, time: time, autoplay: autoplay, userSeek:userSeek)
     }
     private func updateBuffering() {
         buffering = preparing || seeking || (playing && player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
     }
-    private func seekItem(_ item: AVPlayerItem, time: Double, autoplay: Bool) {
+    private func seekItem(_ item: AVPlayerItem, time: Double, autoplay: Bool, userSeek:Bool=false) {
         seekRequest += 1
         let request = seekRequest
         let target = min(max(time.isFinite ? time : 0, 0), entries[index].0.duration)
@@ -264,6 +266,7 @@ import UIKit
             Task { @MainActor in
                 guard let self, let item, self.player.currentItem === item, self.active, self.seekRequest == request else { return }
                 self.seeking = false
+                if finished && userSeek { self.walkthroughUserSeekRevision+=1 }
                 if finished && self.playing && !self.captured { self.player.rate = Float(self.speed) }
                 else { self.playing = false }
                 self.updateBuffering(); self.tick()
@@ -280,16 +283,16 @@ import UIKit
             updateBuffering()
         }
     }
-    func pause() { player.pause(); playing = false; nextHint = nil; updateBuffering(); checkpoint(force: true) }
+    func pause() { player.pause(); playing = false; walkthroughFeaturePlaying=false; nextHint = nil; updateBuffering(); checkpoint(force: true) }
     func seek(_ global: Double) {
         guard active, !captured,
               let cursor = PlaybackTimeline.target(entries.map { $0.0 }, global),
               let target = entries.firstIndex(where: { $0.0.kind == cursor.kind }) else { return }
         let autoplay = playing || ended
         if target == index, let item = player.currentItem {
-            seekItem(item, time: cursor.seconds, autoplay: autoplay)
+            seekItem(item, time: cursor.seconds, autoplay: autoplay, userSeek:true)
         } else {
-            load(index: target, time: cursor.seconds, autoplay: autoplay)
+            load(index: target, time: cursor.seconds, autoplay: autoplay, userSeek:true)
         }
     }
     private func tick() {
@@ -297,6 +300,8 @@ import UIKit
         let local = player.currentTime().seconds
         guard local.isFinite, local >= 0 else { return }
         let segment = entries[index].0
+        let actuallyPlaying = !isPreview && segment.kind == .feature && player.timeControlStatus == .playing
+        if walkthroughFeaturePlaying != actuallyPlaying {walkthroughFeaturePlaying=actuallyPlaying}
         position = PlaybackTimeline.position(entries.map { $0.0 }, Cursor(kind: segment.kind, seconds: local)) ?? position
         canSkipIntro = PlaybackTimeline.skipTarget(kind: segment.kind, duration: segment.duration, position: local, introStart: title.intro_start_seconds, introEnd: title.intro_end_seconds) != nil
         nextHint = playing && failure == nil && !captured ? PlaybackTimeline.nextHint(kind: segment.kind, duration: segment.duration, position: local) : nil

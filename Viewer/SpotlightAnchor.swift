@@ -8,11 +8,13 @@ struct SpotlightAnchor: UIViewRepresentable {
     let completed: Bool
     let title: String
     let instruction: String
+    var skip: (() -> Void)? = nil
+    var mandatory = false
     let close: () -> Void
 
     func makeUIView(context: Context) -> AnchorView { AnchorView() }
     func updateUIView(_ view: AnchorView, context: Context) {
-        view.configure(active: active, completed: completed, title: title, instruction: instruction, close: close)
+        view.configure(active: active, completed: completed, title: title, instruction: instruction, mandatory: mandatory, skip: skip, close: close)
     }
     static func dismantleUIView(_ uiView: AnchorView, coordinator: ()) { uiView.removeOverlay() }
 
@@ -23,10 +25,12 @@ struct SpotlightAnchor: UIViewRepresentable {
         private var title = ""
         private var instruction = ""
         private var close: () -> Void = {}
+        private var mandatory = false
+        private var skip: (() -> Void)?
         override init(frame: CGRect) { super.init(frame: frame); isUserInteractionEnabled = false; backgroundColor = .clear }
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-        func configure(active: Bool, completed: Bool, title: String, instruction: String, close: @escaping () -> Void) {
-            self.active = active; self.completed = completed; self.title = title; self.instruction = instruction; self.close = close
+        func configure(active: Bool, completed: Bool, title: String, instruction: String, mandatory: Bool, skip: (() -> Void)?, close: @escaping () -> Void) {
+            self.active = active; self.completed = completed; self.title = title; self.instruction = instruction; self.close = close; self.mandatory = mandatory; self.skip = skip
             refreshOverlay()
         }
         override func didMoveToWindow() { super.didMoveToWindow(); refreshOverlay() }
@@ -46,7 +50,7 @@ struct SpotlightAnchor: UIViewRepresentable {
                 host.addSubview(new)
                 overlay = new
             }
-            overlay?.update(anchor: self, title: title, instruction: instruction, completed: completed, close: close)
+            overlay?.update(anchor: self, title: title, instruction: instruction, completed: completed, mandatory: mandatory, skip: skip, close: close)
         }
     }
 }
@@ -62,6 +66,8 @@ private final class SpotlightOverlay: UIView {
     private let heading = UILabel()
     private let message = UILabel()
     private let button = UIButton(type: .system)
+    private let skipButton = UIButton(type: .system)
+    private var skip: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -82,16 +88,22 @@ private final class SpotlightOverlay: UIView {
         message.font = .preferredFont(forTextStyle: .body); message.textColor = .white; message.numberOfLines = 0
         button.tintColor = UIColor(accent); button.titleLabel?.font = .preferredFont(forTextStyle: .headline)
         button.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
-        [heading, message, button].forEach { panel.addArrangedSubview($0) }
+        skipButton.setTitle("Skip walkthrough", for: .normal)
+        skipButton.tintColor = .lightGray
+        skipButton.addTarget(self, action: #selector(skipTapped), for: .touchUpInside)
+        [heading, message, button, skipButton].forEach { panel.addArrangedSubview($0) }
         addSubview(panel)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     @objc private func closeTapped() { close() }
-    func update(anchor: UIView, title: String, instruction: String, completed: Bool, close: @escaping () -> Void) {
-        self.anchor = anchor; self.done = completed; self.close = close
+    @objc private func skipTapped() { skip?() }
+    func update(anchor: UIView, title: String, instruction: String, completed: Bool, mandatory: Bool, skip: (() -> Void)?, close: @escaping () -> Void) {
+        self.anchor = anchor; self.done = completed; self.close = close; self.skip = skip
         heading.text = title
         message.text = completed ? "Action completed. Continue when you're ready." : instruction
         button.setTitle(completed ? "Continue" : "Stop practice", for: .normal)
+        button.isHidden = !completed && (mandatory || skip != nil)
+        skipButton.isHidden = skip == nil
         setNeedsLayout()
     }
     override func layoutSubviews() {

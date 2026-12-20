@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 let accent = Color(red: 229/255, green: 9/255, blue: 20/255)
 let ink = Color(red: 8/255, green: 8/255, blue: 8/255)
@@ -132,7 +133,7 @@ let panel = Color(red: 24/255, green: 24/255, blue: 24/255)
             ViewerLaunchRoot {
                 if store.restoring { ZStack { ink.ignoresSafeArea(); ProgressView().tint(accent) } }
                 else if store.account == nil { SignInView(store: store) }
-                else { MainTabs(store: store) }
+                else { MainTabs(store: store).id(store.account?.id) }
             }
             .preferredColorScheme(.dark).tint(accent)
             .task { await store.restore() }
@@ -178,6 +179,35 @@ struct MainTabs: View {
     @ObservedObject var store: ViewerStore
     @State private var selected = "Home"
     @State private var query = ""
+    @State private var homeEpoch=0
+    @State private var discoverEpoch=0
+    @State private var profileEpoch=0
+    @StateObject private var guide:WalkthroughCoordinator
+    init(store:ViewerStore) {
+        self.store=store
+        _guide=StateObject(wrappedValue:WalkthroughCoordinator(account:store.account?.id ?? "offline",role:"viewer",steps:ViewerWalkthrough.steps,skippable:true))
+    }
+    private var discovered: [Title] {
+        store.catalog.titles.filter { t in t.kind != "episode" && (query.isEmpty || t.title.localizedCaseInsensitiveContains(query) || (t.genres ?? []).contains(where: { $0.localizedCaseInsensitiveContains(query) })) }
+    }
+    private func routeGuide() {
+        guard !store.offlineMode,let id=guide.current?.id else {return}
+        switch id {
+        case "viewer.home-navigation","viewer.featured","viewer.continue-watching":
+            selected="Home";homeEpoch+=1
+        case "viewer.discover":
+            query="";selected="Discover";discoverEpoch+=1
+        case "viewer.details":
+            selected="Discover"
+        case "viewer.playback":
+            // Keep the selected detail page, or restore Discover if a restart lost it.
+            selected="Discover"
+        case "viewer.downloads-reminders":
+            if guide.progress.hasEvidence("downloads-opened") {selected="Home";homeEpoch+=1}
+            else {selected="Profile";profileEpoch+=1}
+        default: break
+        }
+    }
     @Environment(\.scenePhase) private var scenePhase
     var body: some View {
         TabView(selection: $selected) {
@@ -194,18 +224,43 @@ struct MainTabs: View {
                             }
                         }
                     }
-            }
+            }.id(homeEpoch)
                 .tabItem { Label("Home", systemImage: "house.fill") }.tag("Home")
             NavigationStack { TitleGrid(store: store, titles: store.catalog.titles.filter { $0.kind == "short_clip" && store.catalog.available($0) }, heading: "Shorts") }
                 .tabItem { Label("Shorts", systemImage: "play.rectangle") }.tag("Shorts")
             NavigationStack {
-                TitleGrid(store: store, titles: store.catalog.titles.filter { t in t.kind != "episode" && (query.isEmpty || t.title.localizedCaseInsensitiveContains(query) || (t.genres ?? []).contains(where: { $0.localizedCaseInsensitiveContains(query) })) }, heading: "Discover")
-                    .searchable(text: $query, prompt: "Search titles or genres")
-            }.tabItem { Label("Discover", systemImage: "magnifyingglass") }.tag("Discover")
+                VStack(spacing:0) {
+                    if guide.current?.id=="viewer.discover" && !store.offlineMode {
+                        TextField("Search titles or genres",text:$query)
+                            .textFieldStyle(.roundedBorder).padding()
+                            .viewerSpotlight("viewer.discover",title:"Discover",instruction:"Type a movie title or genre and wait for matching catalogue results.")
+                    }
+                    TitleGrid(store:store,titles:discovered,heading:"Discover")
+                }.searchable(text:$query,prompt:"Search titles or genres")
+                    .onChange(of:query) { value in
+                        if !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && !discovered.isEmpty {
+                            guide.record("search-returned",step:"viewer.discover")
+                        }
+                    }
+            }.id(discoverEpoch).tabItem { Label("Discover", systemImage: "magnifyingglass") }.tag("Discover")
             NavigationStack { TitleGrid(store: store, titles: store.catalog.titles.filter { store.likes.contains($0.id) }, heading: "My List") }
                 .tabItem { Label("My List", systemImage: "heart") }.tag("My List")
-            NavigationStack { ViewerProfileView(store: store) }
+            NavigationStack { ViewerProfileView(store: store) }.id(profileEpoch)
                 .tabItem { Label("Profile", systemImage: "person.crop.circle") }.tag("Profile")
+        }
+        .environmentObject(guide)
+        .safeAreaInset(edge:.top,spacing:0) {
+            if guide.current != nil && !store.offlineMode {
+                HStack {
+                    Text("Walkthrough · \(guide.number) of \(guide.total)").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Skip walkthrough") {guide.skip()}.font(.caption)
+                }.padding(.horizontal).padding(.vertical,6).background(ink)
+            }
+        }
+        .onAppear {routeGuide()}
+        .onReceive(guide.$progress.map { "\($0.current?.id ?? "")|\($0.hasEvidence("downloads-opened"))" }.removeDuplicates()) { _ in
+            DispatchQueue.main.async { routeGuide() }
         }
         .onChange(of: scenePhase) { phase in if phase == .active { Task { await store.reload() } } }
         .alert("OAFLIX", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
@@ -243,6 +298,7 @@ struct Tile: View {
 }
 struct TitleGrid: View {
     @ObservedObject var store: ViewerStore
+    @EnvironmentObject private var guide:WalkthroughCoordinator
     let titles: [Title]
     let heading: String
     var body: some View {
@@ -251,11 +307,17 @@ struct TitleGrid: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 106), spacing: 13)], alignment: .leading, spacing: 16) {
                 ForEach(titles) { Movie in Tile(title: Movie, store: store) }
             }.padding()
+                .viewerSpotlight("viewer.details",when:heading=="Discover" && !titles.isEmpty && !guide.complete,title:"Title details",instruction:"Tap a title to open its description and available playback options.")
+                .viewerSpotlight("viewer.home-navigation",when:heading != "Discover" && guide.complete,title:"Browse genres",instruction:"The selected catalogue section is open.")
+                .viewerSpotlight("viewer.playback",when:heading=="Discover" && !titles.isEmpty,title:"Choose a playable title",instruction:"Pick a playable movie to continue.")
+        }.onAppear {
+            if heading != "Discover" && !titles.isEmpty {guide.record("section-opened",step:"viewer.home-navigation")}
         }.background(ink).navigationTitle(heading).refreshable { await store.reload() }
     }
 }
 struct HomeView: View {
     @ObservedObject var store: ViewerStore
+    @EnvironmentObject private var guide:WalkthroughCoordinator
     var mainTitles: [Title] { store.catalog.titles.filter { ["movie", "series"].contains($0.kind) && store.catalog.available($0) } }
     var hero: Title? { store.catalog.titles.first(where: { $0.is_featured == true && ["movie", "series"].contains($0.kind) }) ?? mainTitles.first }
     var genres: [String] {
@@ -263,6 +325,7 @@ struct HomeView: View {
         return mainTitles.flatMap { $0.genres ?? [] }.filter { seen.insert($0.lowercased()).inserted }.sorted()
     }
     var body: some View {
+        ScrollViewReader {proxy in
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -273,6 +336,7 @@ struct HomeView: View {
                         }
                     }}.padding(.horizontal)
                 }
+                .viewerSpotlight("viewer.home-navigation",when:!genres.isEmpty && !guide.complete,title:"Browse a section",instruction:"Select one of these genres to open the catalogue.")
                 if let hero {
                     NavigationLink { DetailView(store: store, title: hero) } label: {
                         ZStack(alignment: .bottomLeading) {
@@ -284,15 +348,16 @@ struct HomeView: View {
                                 Label(store.catalog.available(hero) ? "Watch" : "Coming soon", systemImage: "play.fill").font(.subheadline.bold()).padding(10).background(accent, in: RoundedRectangle(cornerRadius: 7))
                             }.padding(17)
                         }.clipped().foregroundStyle(.white)
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.plain).id("viewer.featured")
+                        .viewerSpotlight("viewer.featured",when:!guide.complete,title:"Featured title",instruction:"Tap the featured title to open its details.")
                 }
                 if store.offlineMode {
                     NavigationLink { DownloadsView(store: store, library: store.downloads) } label: {
                         Label("Offline mode — My Downloads", systemImage: "arrow.down.circle").padding().frame(maxWidth: .infinity).background(panel)
                     }
                 }
-                continueWatching
-                rail("Coming Soon", store.catalog.titles.filter { ["movie", "series"].contains($0.kind) && !store.catalog.available($0) })
+                continueWatching.id("viewer.continue-watching")
+                rail("Coming Soon", store.catalog.titles.filter { ["movie", "series"].contains($0.kind) && !store.catalog.available($0) }).id("viewer.downloads-reminders")
                 rail("OAFLIX Shorts", store.catalog.titles.filter { $0.kind == "short_clip" && store.catalog.available($0) })
                 rail("OAFLIX Animation", store.catalog.titles.filter { $0.kind == "animation" && store.catalog.available($0) })
                 rail("Sermons", store.catalog.titles.filter { $0.kind == "sermon" && store.catalog.available($0) })
@@ -301,6 +366,8 @@ struct HomeView: View {
                 rail("My List", store.catalog.titles.filter { store.likes.contains($0.id) })
                 if store.catalog.titles.isEmpty { Text("Your catalog will appear here. Pull down to refresh.").foregroundStyle(.secondary).padding() }
             }.padding(.vertical)
+        }.onAppear { if let id=guide.current?.id { proxy.scrollTo(id,anchor:.center) } }
+            .onChange(of:guide.current?.id){id in if let id {withAnimation{proxy.scrollTo(id,anchor:.center)}}}
         }.background(ink).refreshable { await store.reload() }
     }
     @ViewBuilder var continueWatching: some View {
@@ -319,7 +386,7 @@ struct HomeView: View {
                         }
                     }.padding(.horizontal)
                 }
-            }
+            }.viewerSpotlight("viewer.continue-watching",when:!guide.complete,title:"Continue Watching",instruction:"Open a partially watched title and resume it.")
         }
     }
     @ViewBuilder func rail(_ name: String, _ titles: [Title]) -> some View {
@@ -334,12 +401,13 @@ struct HomeView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 12) { ForEach(titles.prefix(12)) { title in Tile(title: title, store: store).frame(width: 112) } }.padding(.horizontal)
                 }
-            }
+            }.viewerSpotlight("viewer.downloads-reminders",when:name=="Coming Soon" && guide.progress.hasEvidence("downloads-opened"),title:"Release reminders",instruction:"Open an upcoming title to set a reminder.")
         }
     }
 }
 struct DetailView: View {
     @ObservedObject var store: ViewerStore
+    @EnvironmentObject private var guide:WalkthroughCoordinator
     let title: Title
     @State private var playing: Title?
     @State private var trailer = false
@@ -352,6 +420,8 @@ struct DetailView: View {
             VStack(alignment: .leading, spacing: 16) {
                 Poster(url: store.catalog.image(title, wide: true), wide: true)
                 Text(title.displayName).font(.largeTitle.bold())
+                    .viewerSpotlight("viewer.featured",when:guide.complete,title:"Featured title",instruction:"You opened the featured title.")
+                    .viewerSpotlight("viewer.details",when:guide.complete,title:"Title details",instruction:"The title details have loaded.")
                 Text(([title.content_rating].compactMap { $0 } + (title.genres ?? []) + (title.runtime_minutes.map { ["\($0) min"] } ?? [])).joined(separator: " · ")).foregroundStyle(.secondary)
                 if let date = title.releaseDate { Text("Release: \(date.formatted(date: .abbreviated, time: .omitted))").font(.caption).foregroundStyle(.secondary) }
                 if let warnings = title.content_warnings, !warnings.isEmpty {
@@ -359,6 +429,8 @@ struct DetailView: View {
                 }
                 if title.kind != "series", title.featurePath != nil, store.catalog.available(title) || store.downloads.ready(title.id) != nil {
                     Button { playing = title } label: { Label(store.history.contains(where: { $0.id == title.id && $0.progress > 0 }) ? "Resume" : "Play", systemImage: "play.fill").fontWeight(.bold).frame(maxWidth: .infinity).padding().background(accent, in: RoundedRectangle(cornerRadius: 10)).foregroundStyle(.white) }
+                        .viewerSpotlight("viewer.playback",when:playing==nil,title:"Play a movie",instruction:"Tap Play to start the movie and practise its controls.")
+                        .viewerSpotlight("viewer.continue-watching",when:playing==nil && store.history.contains(where:{$0.id==title.id && $0.progress>0}),title:"Resume playback",instruction:"Tap Resume to continue where you stopped.")
                     if !store.offlineMode { DownloadControl(library: store.downloads, title: title, api: store.api) }
                 }
                 if let path = title.trailer_path, !path.isEmpty, !store.offlineMode {
@@ -374,9 +446,13 @@ struct DetailView: View {
                     Text("Coming soon").foregroundStyle(accent)
                     if !store.offlineMode {
                         GuidedFeature(id: "release-reminder", title: "Release reminders", detail: "Save a reminder for an upcoming title. Tap again to remove it.", instruction: "Tap the highlighted reminder button if you want to change its status.", token: String(store.reminders.contains(title.id))) {
-                            Button { Task { await store.toggleReminder(title) } } label: {
+                            Button { Task {
+                                let wasSet=store.reminders.contains(title.id)
+                                await store.toggleReminder(title)
+                                if !wasSet && store.reminders.contains(title.id) {guide.record("reminder-saved",step:"viewer.downloads-reminders")}
+                            } } label: {
                                 Label(store.reminders.contains(title.id) ? "Reminder set" : "Remind me", systemImage: store.reminders.contains(title.id) ? "bell.fill" : "bell").frame(maxWidth: .infinity).padding().background(panel, in: RoundedRectangle(cornerRadius: 10))
-                            }
+                            }.viewerSpotlight("viewer.downloads-reminders",when:guide.progress.hasEvidence("downloads-opened"),title:"Release reminder",instruction:"Tap Remind me to save a release reminder. If one is already saved, you may skip the walkthrough.")
                         }
                     }
                 }
@@ -393,12 +469,17 @@ struct DetailView: View {
                                 Spacer(); Image(systemName: "play.circle")
                             }.padding(.vertical, 6)
                         }.buttonStyle(.plain)
+                            .viewerSpotlight("viewer.playback",when:playing==nil && episode.id==episodes.first?.id,title:"Start playback",instruction:"Tap the episode to start the real player.")
                         if episode.featurePath != nil && !store.offlineMode { DownloadControl(library: store.downloads, title: episode, api: store.api) }
                     }
                 }
             }.padding()
         }.background(ink).navigationBarTitleDisplayMode(.inline)
-            .onAppear { if let first = seasons.first { season = first } }
+            .onAppear {
+                if let first=seasons.first { season=first }
+                guide.record("featured-opened",step:"viewer.featured")
+                guide.record("details-loaded",step:"viewer.details")
+            }
             .fullScreenCover(item: $playing, onDismiss: { Task { await store.refreshHistory() } }) { selected in PlayerScreen(store: store, title: selected) }
             .fullScreenCover(isPresented: $trailer) { PlayerScreen(store: store, title: title, trailerPath: title.trailer_path) }
             .alert("Download", isPresented: Binding(get: { store.downloads.error != nil }, set: { if !$0 { store.downloads.error = nil } })) { Button("OK") { store.downloads.error = nil } } message: { Text(store.downloads.error ?? "") }
