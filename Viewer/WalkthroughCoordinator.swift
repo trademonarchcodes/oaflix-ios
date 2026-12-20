@@ -20,7 +20,7 @@ import SwiftUI
 
     func record(_ event: String, step: String) {
         var next = progress
-        if next.record(stepID: step, successfulAction: event) { progress = next }
+        if !next.hasEvidence(event), next.record(stepID: step, successfulAction: event) { progress = next }
     }
     func advance() {
         var next = progress

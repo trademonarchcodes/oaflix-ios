@@ -42,7 +42,9 @@ struct SpotlightAnchor: UIViewRepresentable {
             // UIKit's modal controllers (file importers, permission prompts) remain usable.
             var responder: UIResponder? = self
             while let item = responder, !(item is UIViewController) { responder = item.next }
-            guard let controller = responder as? UIViewController, let host = controller.view, host.window === window else { return }
+            guard var controller = responder as? UIViewController else {return}
+            while let parent=controller.parent {controller=parent}
+            guard let host=controller.view,host.window===window else{return}
             if overlay?.superview !== host {
                 removeOverlay()
                 let new = SpotlightOverlay(frame: host.bounds)
@@ -67,6 +69,7 @@ private final class SpotlightOverlay: UIView {
     private let message = UILabel()
     private let button = UIButton(type: .system)
     private let skipButton = UIButton(type: .system)
+    private var geometryLink:CADisplayLink?
     private var skip: (() -> Void)?
 
     override init(frame: CGRect) {
@@ -95,6 +98,17 @@ private final class SpotlightOverlay: UIView {
         addSubview(panel)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        geometryLink?.invalidate();geometryLink=nil
+        if window != nil {
+            let link=CADisplayLink(target:self,selector:#selector(refreshGeometry))
+            link.preferredFramesPerSecond=30
+            link.add(to:.main,forMode:.common)
+            geometryLink=link
+        }
+    }
+    @objc private func refreshGeometry(){setNeedsLayout()}
     @objc private func closeTapped() { close() }
     @objc private func skipTapped() { skip?() }
     func update(anchor: UIView, title: String, instruction: String, completed: Bool, mandatory: Bool, skip: (() -> Void)?, close: @escaping () -> Void) {
@@ -108,7 +122,16 @@ private final class SpotlightOverlay: UIView {
     }
     override func layoutSubviews() {
         super.layoutSubviews()
-        let target = anchor.map { $0.convert($0.bounds, to: self).intersection(bounds) } ?? .zero
+        let target = anchor.map { view -> CGRect in
+            var rect=view.convert(view.bounds,to:self).intersection(bounds)
+            var ancestor=view.superview
+            while let parent=ancestor {
+                if parent.isHidden || parent.alpha<0.01 {return .zero}
+                if parent.clipsToBounds {rect=rect.intersection(parent.convert(parent.bounds,to:self))}
+                ancestor=parent.superview
+            }
+            return rect
+        } ?? .zero
         hole = target.isNull || target.isEmpty ? .zero : target
         let path = UIBezierPath(rect: bounds)
         if !hole.isEmpty { path.append(UIBezierPath(rect: hole)) }
@@ -120,17 +143,20 @@ private final class SpotlightOverlay: UIView {
         let height = min(max(size.height, 92), safe.height)
         let below = hole.maxY + 12
         let above = hole.minY - height - 12
-        let y: CGFloat
-        if hole.isEmpty { y = safe.midY - height / 2 }
-        else if below + height <= safe.maxY { y = below }
-        else if above >= safe.minY { y = above }
-        else { y = safe.maxY - height }
-        panel.frame = CGRect(x: safe.midX - width / 2, y: max(safe.minY, y), width: width, height: height)
+        var x=safe.midX-width/2
+        let y:CGFloat
+        if hole.isEmpty {y=safe.midY-height/2}
+        else if below+height<=safe.maxY {y=below}
+        else if above>=safe.minY {y=above}
+        else if hole.maxX+12+width<=safe.maxX {x=hole.maxX+12;y=safe.midY-height/2}
+        else if hole.minX-12-width>=safe.minX {x=hole.minX-12-width;y=safe.midY-height/2}
+        else {y=safe.maxY-height}
+        panel.frame=CGRect(x:x,y:max(safe.minY,y),width:width,height:height)
     }
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard bounds.contains(point) else { return nil }
         if panel.frame.contains(point) { return panel.hitTest(convert(point, to: panel), with: event) ?? panel }
-        if !done && hole.contains(point) { return nil }
+        if !done && (hole.isEmpty || hole.contains(point)) { return nil }
         return self
     }
 }
